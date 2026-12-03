@@ -1,21 +1,17 @@
 import { getRequestAuth, json } from '@/server/auth';
+import { explainSmtpError, sendMail } from '@/server/mailer';
 
 export const dynamic = 'force-dynamic';
 
-const FROM_EMAIL = 'noreply@goshuttle.ph';
-
 /**
- * Server-side Resend fallback for when the Supabase email function is
- * unavailable. Requires a signed-in user so it can't be used as an
- * open mail relay. The sender address is fixed server-side.
+ * Sends an email through the mailbox configured in Settings → Email (SMTP).
+ * Requires a signed-in user so it can't be used as an open mail relay; the
+ * sender address always comes from the saved settings.
  * Body: { to, subject, html, text?, fromName? }
  */
 export async function POST(request) {
   const auth = await getRequestAuth(request);
   if (!auth) return json({ success: false, error: 'Not authenticated' }, 401);
-
-  const apiKey = process.env.RESEND_API_KEY || process.env.VITE_RESEND_API_KEY;
-  if (!apiKey) return json({ success: false, error: 'RESEND_API_KEY is not configured on the server' }, 500);
 
   let body;
   try {
@@ -29,23 +25,16 @@ export async function POST(request) {
     return json({ success: false, error: 'to (max 10), subject and html are required' }, 400);
   }
 
-  const fromName = String(body?.fromName || 'GoShuttle Pro').replace(/[<>"]/g, '').slice(0, 80);
-  const payload = {
-    from: `${fromName} <${FROM_EMAIL}>`,
-    to: recipients,
-    subject: String(body.subject).slice(0, 300),
-    html: String(body.html),
-    ...(body?.text ? { text: String(body.text) } : {}),
-  };
-
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    return json({ success: false, error: result?.message || 'Resend API error' }, 502);
+  try {
+    const result = await sendMail({
+      to: recipients,
+      subject: String(body.subject).slice(0, 300),
+      html: String(body.html),
+      text: body?.text ? String(body.text) : undefined,
+      fromName: body?.fromName ? String(body.fromName) : undefined,
+    });
+    return json({ success: true, ...result });
+  } catch (err) {
+    return json({ success: false, error: explainSmtpError(err) }, 502);
   }
-  return json({ success: true, id: result?.id, from: FROM_EMAIL });
 }

@@ -317,14 +317,13 @@ export class EmailService {
    * FALLBACK: Direct Resend API call (browser-based)
    */
   async sendViaDirectResendAPI({ to, subject, html, text, config }) {
-    // The Resend API key lives on the server only. This fallback goes through
-    // the Next.js route handler at /api/email/send, which requires a signed-in
-    // Supabase session.
+    // Goes through /api/email/send, which sends via the mailbox (SMTP)
+    // configured in Settings → Email and requires a signed-in user.
     const fromName = config?.sender_name || config?.fromName || 'GoShuttle Pro';
     const { data: sessionData } = await supabase?.auth?.getSession();
     const accessToken = sessionData?.session?.access_token;
     if (!accessToken) {
-      throw new Error('Email fallback requires a signed-in user. Please ensure the Supabase edge function has RESEND_API_KEY configured.');
+      throw new Error('Sending email requires a signed-in user.');
     }
 
     const response = await fetch('/api/email/send', {

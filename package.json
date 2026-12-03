@@ -21,6 +21,7 @@
     "jspdf-autotable": "^5.0.8",
     "lucide-react": "^0.484.0",
     "next": "^16.4.6",
+    "nodemailer": "^7.0.13",
     "openai": "^7.57.0",
     "pg": "^8.23.1",
     "qrcode.react": "^4.2.0",

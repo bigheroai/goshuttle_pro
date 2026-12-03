@@ -14,6 +14,7 @@ import 'server-only';
  *   anon                 : same keys, for signed-out visitors
  *   anonRequireEq        : signed-out reads must filter one of these columns with eq
  *   protect              : columns only admins may set
+ *   always               : extra row filter applied to everyone, admins included
  */
 
 const ME = 'auth.uid()';
@@ -35,10 +36,17 @@ const or = (...conds) => conds.map((c) => `(${c})`).join(' OR ');
 
 const SECRET_SETTINGS = `{t}.setting_key NOT ILIKE '%paymongo%' AND {t}.setting_key NOT ILIKE '%payment_processor%' AND {t}.setting_key NOT ILIKE '%secret%' AND {t}.setting_key NOT ILIKE '%api_key%'`;
 
+const SERVER_ONLY_SETTINGS = `{t}.setting_key <> 'smtp_mailbox_secret'`;
+
 export const POLICIES = {
   admin_audit_logs: { select: IS_STAFF, insert: or(own('actor_id'), IS_STAFF) },
 
-  app_settings: { select: SECRET_SETTINGS, anon: { select: SECRET_SETTINGS } },
+  app_settings: {
+    select: SECRET_SETTINGS,
+    anon: { select: SECRET_SETTINGS },
+    // The outgoing mailbox password is only ever read on the server (see src/server/mailer.js).
+    always: { select: SERVER_ONLY_SETTINGS, update: SERVER_ONLY_SETTINGS, delete: SERVER_ONLY_SETTINGS },
+  },
 
   booking_approvals: {
     ...rw(or(own('maker_id'), own('approver_id'), managerOfCompany)),

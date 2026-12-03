@@ -6,10 +6,10 @@ import ImageUpload from '../../../components/ImageUpload';
 import { supabase } from '../../../lib/supabase';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useAppSettings } from '../../../hooks/useAppSettings';
-import emailService from '../../../services/emailService';
 import { useNavigate } from '@/lib/router';
 import EmailTemplatePreviewModal from './EmailTemplatePreviewModal';
 import EmailTemplateEditor from './EmailTemplateEditor';
+import MailboxSettings from './MailboxSettings';
 
 const AppSettings = () => {
   const { user } = useAuth();
@@ -83,16 +83,7 @@ const AppSettings = () => {
     partner_notify_driver_signup: false,
   });
 
-  // Add test email state
-  const [testEmail, setTestEmail] = useState('');
-  const [isTestingEmail, setIsTestingEmail] = useState(false);
   const [showEmailTemplateModal, setShowEmailTemplateModal] = useState(false);
-  const [resendTestState, setResendTestState] = useState({
-    testTo: '',
-    testType: 'test_email',
-    isTesting: false,
-    lastResult: null,
-  });
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -362,66 +353,6 @@ const AppSettings = () => {
     }
   };
 
-  // Email test functionality
-  const handleTestEmail = async () => {
-    if (!testEmail) {
-      alert('Please enter a test email address');
-      return;
-    }
-
-    try {
-      setIsTestingEmail(true);
-      console.log('🧪 Testing email configuration...');
-
-      // Import email service
-      const { emailService } = await import('../../../services/emailService');
-      
-      // Test email configuration and send test email
-      const testResult = await emailService?.sendTestEmail({
-        to: testEmail,
-        settings: {
-          sender_name: emailSettings?.sender_name,
-          sender_email: emailSettings?.sender_email,
-        }
-      });
-
-      if (testResult?.success) {
-        alert(`✅ Test email sent successfully! 
-        
-Service: ${testResult?.service?.toUpperCase()}
-Email ID: ${testResult?.id}
-Status: ${testResult?.message}
-
-⚠️ IMPORTANT NOTES:
-• Sent server-side (Supabase Edge Function or the site's /api/email/send route)
-
-• Check your email inbox (including spam/junk folder)
-• For production, set up proper Resend API key with verified domain
-
-📧 Sender: ${testResult?.from || 'noreply@goshuttle.ph'}
-🕐 Sent: ${new Date()?.toLocaleString()}`);
-      } else {
-        alert(`❌ Test email failed: ${testResult?.error || testResult?.message}`);
-      }
-
-    } catch (error) {
-      console.error('Email test error:', error);
-      alert(`❌ Email test failed: ${error?.message}
-
-🔧 TROUBLESHOOTING TIPS:
-• Ensure Supabase Edge Function is deployed
-• Check RESEND_API_KEY in Supabase secrets
-• Verify email settings in admin dashboard
-• Try different email address (avoid free email providers initially)
-
-📋 Current Configuration:
-• API Key: stored server-side only (RESEND_API_KEY)
-• Test Email: ${testEmail}`);
-    } finally {
-      setIsTestingEmail(false);
-    }
-  };
-
   const saveEmailSettings = async () => {
     try {
       setSaving(true);
@@ -516,111 +447,6 @@ Status: ${testResult?.message}
       setSectionMessage('email', 'error', '❌ Failed to save email settings: An unexpected error occurred while saving your configuration');
     } finally {
       setSaving(false);
-    }
-  };
-
-  // ===== RESEND DIRECT TEST =====
-  const handleResendTest = async () => {
-    const { testTo, testType } = resendTestState;
-    if (!testTo) {
-      setResendTestState(prev => ({ ...prev, lastResult: { success: false, error: 'Please enter a recipient email address.' } }));
-      return;
-    }
-    setResendTestState(prev => ({ ...prev, isTesting: true, lastResult: null }));
-    try {
-      const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-      const sampleBooking = {
-        booking_id: 'TEST-' + Date.now(),
-        customer_name: 'Test Customer',
-        customer_email: testTo,
-        guest_name: 'Test Guest',
-        guest_email: testTo,
-        pickup_location: 'NAIA Terminal 3, Pasay City',
-        dropoff_location: 'Makati CBD, Ayala Avenue',
-        vehicle_type: 'Executive Van',
-        vehicle_name: 'Toyota HiAce Executive',
-        passenger_count: 4,
-        pickup_date: new Date()?.toLocaleDateString('en-PH'),
-        pickup_time: '10:00 AM',
-        total_cost: '2500.00',
-        payment_method: 'GCash',
-        special_requirements: 'Airport pickup - flight from Cebu',
-        route: 'NAIA T3 → Makati CBD',
-      };
-
-      const payload = {
-        type: testType,
-        to_email: testTo,
-        customer_email: testTo,
-        admin_email: testTo,
-        admin_name: emailSettings?.admin_name || 'GoShuttle Admin',
-        test_data: sampleBooking,
-        booking_data: sampleBooking,
-      };
-
-      // For multi_role_notification, add recipients
-      if (testType === 'multi_role_notification') {
-        payload.recipients = [
-          { email: testTo, role: 'admin', event_type: 'new_booking' },
-        ];
-      }
-
-      let sentVia = 'edge_function';
-      let edgeFailed = false;
-
-      // Try edge function first
-      try {
-        const response = await fetch(`${SUPABASE_URL}/functions/v1/send-booking-confirmation`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-            'apikey': SUPABASE_ANON_KEY,
-          },
-          body: JSON.stringify(payload),
-        });
-
-        const result = await response?.json();
-        if (response?.ok && result?.success !== false && !result?.fallback_required) {
-          setResendTestState(prev => ({ ...prev, isTesting: false, lastResult: { success: true, data: result, via: 'edge_function' } }));
-          return;
-        }
-        // Edge function returned success:false or fallback_required — fall through to direct Resend
-        edgeFailed = true;
-        console.warn('Edge function test failed or requires fallback, using direct Resend:', result?.error);
-      } catch (fetchErr) {
-        edgeFailed = true;
-        console.warn('Edge function fetch error, using direct Resend:', fetchErr?.message);
-      }
-
-      // Fallback: direct Resend API
-      const { sendEmailViaResend } = await import('../../../utils/resendEmailService');
-      const testSubject = `🧪 GoShuttle Pro – Email Test (${testType})`;
-      const testHtml = `
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9fafb;">
-          <div style="background-color: white; padding: 30px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);">
-            <h1 style="color: #059669; text-align: center;">🚀 Test Email Successful!</h1>
-            <p style="color: #6b7280;">Your GoShuttle Pro email configuration is working correctly.</p>
-            <div style="background-color: #eff6ff; padding: 16px; border-radius: 6px; border-left: 4px solid #3b82f6; margin-top: 16px;">
-              <p style="margin: 0; color: #1e40af;"><strong>Template Type:</strong> ${testType}</p>
-              <p style="margin: 8px 0 0 0; color: #1e40af;"><strong>Sent To:</strong> ${testTo}</p>
-              <p style="margin: 8px 0 0 0; color: #1e40af;"><strong>Sent Via:</strong> Direct Resend API (frontend fallback)</p>
-              <p style="margin: 8px 0 0 0; color: #1e40af;"><strong>Time:</strong> ${new Date()?.toLocaleString()}</p>
-            </div>
-            <p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 20px;">GoShuttle Pro - Premium Transportation Service</p>
-          </div>
-        </div>
-      `;
-      const directResult = await sendEmailViaResend(testTo, testSubject, testHtml);
-      if (directResult?.success) {
-        setResendTestState(prev => ({ ...prev, isTesting: false, lastResult: { success: true, data: { message: 'Test email sent via direct Resend API', id: directResult?.id }, via: 'resend_direct' } }));
-      } else {
-        throw new Error(directResult?.error || 'Direct Resend also failed');
-      }
-    } catch (err) {
-      setResendTestState(prev => ({ ...prev, isTesting: false, lastResult: { success: false, error: err?.message } }));
     }
   };
 
@@ -1104,10 +930,10 @@ Status: ${testResult?.message}
             <div>
               <h3 className="text-lg font-medium text-gray-900 flex items-center">
                 <Icon name="Mail" className="mr-2" size={20} />
-                Email Configuration & SMTP Settings
+                Email Settings
               </h3>
               <p className="text-sm text-gray-600 mt-1">
-                Configure your corporate email server for sending booking confirmations and notifications
+                Connect your business mailbox and choose who receives booking notifications
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1129,6 +955,15 @@ Status: ${testResult?.message}
           {renderSectionMessage('email')}
 
           <div className="space-y-6">
+            {/* Outgoing mailbox (SMTP) */}
+            <MailboxSettings
+              onSaved={(saved) => setEmailSettings(prev => ({
+                ...prev,
+                sender_name: saved?.from_name || prev.sender_name,
+                sender_email: saved?.from_email || saved?.username || prev.sender_email,
+              }))}
+            />
+
             {/* Enable/Disable Notifications */}
             <div className="flex items-center space-x-3 p-4 bg-blue-50 border border-blue-200 rounded-lg">
               <input
@@ -1180,56 +1015,6 @@ Status: ${testResult?.message}
                         placeholder="GoShuttle Admin"
                       />
                       <p className="text-xs text-gray-500 mt-1">Display name for email recipient</p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Resend API Integration */}
-                <div className="bg-green-50 border border-green-200 rounded-lg p-4">
-                  <h4 className="text-sm font-semibold text-green-900 mb-3 flex items-center">
-                    <Icon name="Send" size={14} className="mr-1" />
-                    Resend API Integration
-                  </h4>
-                  <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 mb-4">
-                    <div className="flex items-start">
-                      <Icon name="Key" className="text-yellow-600 mt-0.5 mr-2" size={16} />
-                      <div className="flex-1">
-                        <p className="text-sm text-yellow-700 mb-2">
-                          <strong>Resend API Key:</strong> stored server-side only
-                        </p>
-                        <p className="text-xs text-yellow-700">
-                            Set RESEND_API_KEY in your Supabase Edge Function secrets and in the Netlify site environment variables. It is never sent to the browser.
-                          </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
-                        <Icon name="Tag" size={14} className="inline mr-1" />
-                        Sender Display Name
-                      </label>
-                      <Input
-                        type="text"
-                        value={emailSettings?.sender_name}
-                        onChange={(e) => setEmailSettings(prev => ({ ...prev, sender_name: e?.target?.value }))}
-                        placeholder="GoShuttle Pro"
-                      />
-                    </div>
-                    
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
-                        <Icon name="Mail" size={14} className="inline mr-1" />
-                        From Email Address
-                      </label>
-                      <Input
-                        type="email"
-                        value={emailSettings?.sender_email}
-                        onChange={(e) => setEmailSettings(prev => ({ ...prev, sender_email: e?.target?.value }))}
-                        placeholder="noreply@company.com"
-                      />
-                      <p className="text-xs text-gray-500 mt-1">Domain <strong>goshuttle.ph</strong> is verified — use any address like noreply@goshuttle.ph</p>
                     </div>
                   </div>
                 </div>
@@ -1433,133 +1218,6 @@ Status: ${testResult?.message}
                       </div>
                     </div>
 
-                  </div>
-
-                  {/* ===== RESEND EMAIL TESTING PANEL ===== */}
-                  <div className="mt-6 bg-indigo-50 border border-indigo-200 rounded-lg p-5">
-                    <div className="flex items-center gap-2 mb-1">
-                      <Icon name="Send" size={16} className="text-indigo-600" />
-                      <h4 className="text-sm font-semibold text-indigo-900">Resend Email Testing</h4>
-                      <span className="text-xs bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full font-medium">Live Test</span>
-                    </div>
-                    <p className="text-xs text-indigo-700 mb-4">
-                      Send a real test email via the Resend edge function to verify your configuration is working. Emails are sent from <strong>noreply@goshuttle.ph</strong> (verified domain).
-                    </p>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-                      <div>
-                        <label className="block text-xs font-medium text-gray-700 mb-1">Recipient Email *</label>
-                        <input
-                          type="email"
-                          value={resendTestState?.testTo}
-                          onChange={(e) => setResendTestState(prev => ({ ...prev, testTo: e?.target?.value }))}
-                          placeholder="your@email.com"
-                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-gray-700 mb-1">Email Template Type</label>
-                        <select
-                          value={resendTestState?.testType}
-                          onChange={(e) => setResendTestState(prev => ({ ...prev, testType: e?.target?.value }))}
-                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent bg-white"
-                        >
-                          <option value="test_email">🧪 Test Email (Config Check)</option>
-                          <option value="admin_notification">🔔 Admin Notification (New Booking)</option>
-                          <option value="customer_confirmation">✅ Customer Booking Confirmation</option>
-                          <option value="guest_booking_confirmation">🎫 Guest Booking Confirmation</option>
-                          <option value="multi_role_notification">👥 Multi-Role Notification</option>
-                          <option value="welcome_email">🎉 Welcome Email</option>
-                          <option value="partner_welcome">🤝 Partner Welcome Email</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    {/* Template descriptions */}
-                    <div className="mb-4 p-3 bg-white border border-indigo-100 rounded-lg">
-                      <p className="text-xs text-gray-600">
-                        {resendTestState?.testType === 'test_email' && '🧪 Sends a simple configuration test email to verify Resend is working.'}
-                        {resendTestState?.testType === 'admin_notification' && '🔔 Sends a booking notification email as seen by admins — includes booking details and action required.'}
-                        {resendTestState?.testType === 'customer_confirmation' && '✅ Sends the customer booking confirmation email with a "Confirm My Booking" CTA button.'}
-                        {resendTestState?.testType === 'guest_booking_confirmation' && '🎫 Sends the guest booking confirmation email (same as customer but for non-registered users).'}
-                        {resendTestState?.testType === 'multi_role_notification' && '👥 Sends a multi-role notification email (admin role) with booking details.'}
-                        {resendTestState?.testType === 'welcome_email' && '🎉 Sends the welcome email sent to new customers after registration.'}
-                        {resendTestState?.testType === 'partner_welcome' && '🤝 Sends the partner/driver welcome email after sign-up submission.'}
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleResendTest}
-                      disabled={resendTestState?.isTesting || !resendTestState?.testTo}
-                      className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                    >
-                      {resendTestState?.isTesting ? (
-                        <>
-                          <Icon name="Loader2" size={14} className="animate-spin" />
-                          Sending Test Email...
-                        </>
-                      ) : (
-                        <>
-                          <Icon name="Send" size={14} />
-                          Send Test Email
-                        </>
-                      )}
-                    </button>
-
-                    {/* Test Result */}
-                    {resendTestState?.lastResult && (
-                      <div className={`mt-4 p-3 rounded-lg border text-sm ${
-                        resendTestState?.lastResult?.success
-                          ? 'bg-green-50 border-green-200 text-green-800' :'bg-red-50 border-red-200 text-red-800'
-                      }`}>
-                        {resendTestState?.lastResult?.success ? (
-                          <div>
-                            <p className="font-semibold flex items-center gap-1">
-                              <Icon name="CheckCircle" size={14} />
-                              ✅ Email sent successfully!
-                            </p>
-                            <p className="text-xs mt-1 text-green-700">
-                              Email ID: {resendTestState?.lastResult?.data?.email_id || resendTestState?.lastResult?.data?.id || 'N/A'} •
-                              Sent to: {resendTestState?.testTo} •
-                              Type: {resendTestState?.testType}
-                              {resendTestState?.lastResult?.via ? ` • Via: ${resendTestState?.lastResult?.via === 'resend_direct' ? 'Direct Resend API' : 'Edge Function'}` : ''}
-                            </p>
-                            <p className="text-xs mt-1 text-green-600">Check your inbox (and spam folder) for the test email.</p>
-                          </div>
-                        ) : (
-                          <div>
-                            <p className="font-semibold flex items-center gap-1">
-                              <Icon name="AlertCircle" size={14} />
-                              ❌ Email failed to send
-                            </p>
-                            <p className="text-xs mt-1 text-red-700 font-mono bg-red-100 p-2 rounded">
-                              {resendTestState?.lastResult?.error}
-                            </p>
-                            <div className="text-xs mt-2 text-red-600 space-y-1">
-                              <p className="font-medium">Troubleshooting:</p>
-                              <p>• Ensure RESEND_API_KEY is set in Supabase Edge Function secrets (not .env)</p>
-                              <p>• Go to Supabase → Edge Functions → send-booking-confirmation → Secrets</p>
-                              <p>• Add: RESEND_API_KEY = re_xxxxxxxxxxxx (your Resend API key)</p>
-                              <p>• Redeploy the edge function after adding the secret</p>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Resend Setup Info */}
-                    <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
-                      <div className="flex items-start gap-2">
-                        <Icon name="Info" size={14} className="text-amber-600 mt-0.5 flex-shrink-0" />
-                        <div className="text-xs text-amber-700 space-y-1">
-                          <p className="font-semibold">Resend Setup Requirements:</p>
-                          <p>1. Add <code className="bg-amber-100 px-1 rounded">RESEND_API_KEY</code> to Supabase Edge Function secrets (not .env)</p>
-                          <p>2. Emails are sent from <code className="bg-amber-100 px-1 rounded">noreply@goshuttle.ph</code> — domain is verified ✅</p>
-                          <p>3. You can send to any recipient email address</p>
-                        </div>
-                      </div>
-                    </div>
                   </div>
 
                   {/* Save button for email section */}

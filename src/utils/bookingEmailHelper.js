@@ -29,13 +29,9 @@ export class BookingEmailHelper {
       admin_name: 'GoShuttle Admin',
       booking_notifications_enabled: true,
       
-      // SMTP Corporate Settings - OUTGOING ONLY
+      // Outgoing mailbox (SMTP) is configured in Settings → Email and kept
+      // server-side; credentials never belong in browser code.
       smtp_enabled: false,
-      smtp_host: 'secure.emailsrvr.com',
-      smtp_port: 465,
-      smtp_username: 'corporate@konnectd.co',
-      smtp_password: 'Snar$%#@you22',
-      smtp_encryption: 'ssl',
       
       // Email Templates
       from_name: 'GoShuttle Pro',
