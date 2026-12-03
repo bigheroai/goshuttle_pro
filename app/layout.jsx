@@ -32,6 +32,13 @@ export const metadata = {
   },
 };
 
+// Re-validate cached page HTML every 5 minutes. Without this, Next.js marks the
+// prerendered pages as cacheable for a year in Netlify's durable CDN cache. If
+// that cache isn't cleared on a deploy, visitors keep getting old HTML that
+// points at JavaScript/CSS files from a previous build that no longer exist
+// (ChunkLoadError -> "Something went wrong" on every page).
+export const revalidate = 300;
+
 export const viewport = {
   width: 'device-width',
   initialScale: 1,

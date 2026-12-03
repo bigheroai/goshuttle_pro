@@ -1,6 +1,29 @@
 import React from "react";
 import Icon from "./AppIcon";
 
+// A ChunkLoadError means the page HTML references JavaScript/CSS from an older
+// build that is no longer deployed (e.g. a stale cached page after a deploy).
+// Reloading fetches the current HTML; a session flag prevents reload loops.
+const RELOAD_FLAG = "__chunk_reload_at";
+
+const isChunkLoadError = (error) => {
+  const text = `${error?.name || ""} ${error?.message || ""}`;
+  return /ChunkLoadError|Loading chunk|Failed to load chunk|Loading CSS chunk|Failed to fetch dynamically imported module|Importing a module script failed/i.test(text);
+};
+
+const tryRecoverFromChunkError = (error) => {
+  if (typeof window === "undefined" || !isChunkLoadError(error)) return false;
+  try {
+    const last = Number(window.sessionStorage.getItem(RELOAD_FLAG) || 0);
+    if (Date.now() - last < 60000) return false; // already retried recently
+    window.sessionStorage.setItem(RELOAD_FLAG, String(Date.now()));
+  } catch {
+    // sessionStorage unavailable: still attempt a single reload
+  }
+  window.location.reload();
+  return true;
+};
+
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -12,6 +35,7 @@ class ErrorBoundary extends React.Component {
   }
 
   componentDidCatch(error, errorInfo) {
+    if (tryRecoverFromChunkError(error)) return;
     error.__ErrorBoundary = true;
     window.__COMPONENT_ERROR__?.(error, errorInfo);
     // console.log("Error caught by ErrorBoundary:", error, errorInfo);
