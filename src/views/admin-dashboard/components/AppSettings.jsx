@@ -1,1411 +1,912 @@
-import React, { useState, useEffect } from 'react';
-import Button from '../../../components/ui/Button';
-import Input from '../../../components/ui/Input';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Icon from '../../../components/AppIcon';
 import ImageUpload from '../../../components/ImageUpload';
 import { supabase } from '../../../lib/supabase';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useAppSettings } from '../../../hooks/useAppSettings';
-import { useNavigate } from '@/lib/router';
-import EmailTemplatePreviewModal from './EmailTemplatePreviewModal';
-import EmailTemplateEditor from './EmailTemplateEditor';
 import MailboxSettings from './MailboxSettings';
 
-const AppSettings = () => {
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+const SECTIONS = [
+  { id: 'general', label: 'General', icon: 'Building2', description: 'Company name and contact details.' },
+  { id: 'branding', label: 'Branding', icon: 'Palette', description: 'Logos and the browser tab icon. Uploads save immediately.' },
+  { id: 'seo', label: 'SEO & sharing', icon: 'Search', description: 'How the site appears in search results and when shared on social media.' },
+  { id: 'email', label: 'Email delivery', icon: 'Mail', description: 'The mailbox that sends booking confirmations and notifications.' },
+  { id: 'notifications', label: 'Notifications', icon: 'Bell', description: 'Which booking events email your team, and who receives them.' },
+];
+
+const EVENTS = [
+  { key: 'new_booking', label: 'New booking', hint: 'A customer or guest submits a booking' },
+  { key: 'booking_confirmed', label: 'Booking confirmed', hint: 'A booking is approved or confirmed' },
+  { key: 'booking_cancelled', label: 'Booking cancelled', hint: 'A booking is cancelled' },
+  { key: 'payment_received', label: 'Payment received', hint: 'A payment is recorded for a booking' },
+  { key: 'driver_signup', label: 'Driver / partner sign-up', hint: 'A new driver or fleet partner applies' },
+];
+
+const BRAND_IMAGES = [
+  { key: 'branding_logo', title: 'Main logo', hint: 'Site header and emails. PNG or WebP with a transparent background, about 200×60 px.', folder: 'logo' },
+  { key: 'mobile_logo', title: 'Mobile logo', hint: 'Compact version for small screens, up to 150 px wide.', folder: 'mobile' },
+  { key: 'favicon_logo', title: 'Favicon', hint: 'Browser tab icon. Square PNG, 32×32 or 64×64 px.', folder: 'favicon' },
+];
+
+const IMAGE_ALT = {
+  branding_logo: 'Company logo',
+  mobile_logo: 'Company logo for mobile',
+  favicon_logo: 'Website favicon',
+  og_image: 'Social sharing image',
+};
+
+// Only formats the file server displays inline (SVG/ICO are served as downloads).
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+const EMAIL_RE = /^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/;
+
+const inputClass =
+  'w-full h-10 px-3 rounded-lg border border-gray-300 bg-white text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-primary transition-colors';
+const textareaClass = inputClass.replace('h-10', 'min-h-[88px] py-2');
+
+const splitEmails = (value) =>
+  String(value || '')
+    .split(/[,\s;]+/)
+    .map((e) => e.trim())
+    .filter(Boolean);
+
+// ---------------------------------------------------------------------------
+// Loading / saving helpers
+// ---------------------------------------------------------------------------
+
+function notificationsFromConfig(cfg = {}) {
+  const roles = cfg.role_recipients || {};
+  const adminTriggers = roles.admin?.triggers || {};
+  const superTriggers = roles.superadmin?.triggers || {};
+  const legacy = cfg.notification_triggers || {};
+  const adminEmails =
+    (Array.isArray(cfg.admin_emails) && cfg.admin_emails.length && cfg.admin_emails) ||
+    (Array.isArray(cfg.to_emails) && cfg.to_emails.filter(Boolean).length && cfg.to_emails.filter(Boolean)) ||
+    (cfg.admin_email ? [cfg.admin_email] : []);
+
+  // Admin emails were gated by both the old global switches and the admin
+  // role switches; an event counts as on only if neither turned it off.
+  const adminOn = (key, fallback) => {
+    const role = adminTriggers[key];
+    const global = legacy[key];
+    if (role === false || global === false) return false;
+    if (role === true || global === true) return true;
+    return fallback;
+  };
+
+  return {
+    enabled: cfg.booking_notifications_enabled !== false,
+    admin_emails: adminEmails.join(', '),
+    admin_name: cfg.admin_name || 'GoShuttle Admin',
+    subject_template: cfg.subject_template || 'New Booking Request #{booking_id}',
+    admin: Object.fromEntries(EVENTS.map((e) => [e.key, adminOn(e.key, e.key !== 'payment_received')])),
+    superadmin_enabled: roles.superadmin?.enabled === true && Boolean(roles.superadmin?.email),
+    superadmin_email: roles.superadmin?.email || '',
+    superadmin: Object.fromEntries(EVENTS.map((e) => [e.key, superTriggers[e.key] !== false])),
+  };
+}
+
+function configFromNotifications(n, rawConfig = {}) {
+  const adminEmails = splitEmails(n.admin_emails);
+  const adminTriggers = { ...n.admin };
+  return {
+    ...rawConfig,
+    booking_notifications_enabled: n.enabled,
+    admin_email: adminEmails[0] || '',
+    admin_emails: adminEmails,
+    to_emails: adminEmails,
+    admin_name: n.admin_name.trim() || 'GoShuttle Admin',
+    subject_template: n.subject_template.trim() || 'New Booking Request #{booking_id}',
+    notification_triggers: adminTriggers,
+    role_recipients: {
+      ...(rawConfig.role_recipients || {}),
+      admin: { email: adminEmails[0] || '', emails: adminEmails, enabled: true, triggers: adminTriggers },
+      superadmin: {
+        email: n.superadmin_email.trim(),
+        enabled: n.superadmin_enabled && Boolean(n.superadmin_email.trim()),
+        triggers: { ...n.superadmin },
+      },
+    },
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function formFromSettings(s) {
+  const contact = s.app_contact_info && typeof s.app_contact_info === 'object' ? s.app_contact_info : {};
+  const text = (v) => (typeof v === 'string' ? v : '');
+  return {
+    company_name: text(s.company_name),
+    contact: {
+      phone: text(contact.phone),
+      email: text(contact.email),
+      emergency: text(contact.emergency),
+      address: text(contact.address),
+    },
+    seo_meta_title: text(s.seo_meta_title),
+    seo_meta_description: text(s.seo_meta_description?.description),
+    seo_keywords: text(s.seo_keywords),
+    og_title: text(s.og_title),
+    og_description: text(s.og_description),
+    og_url: text(s.og_url),
+    notifications: notificationsFromConfig(s.booking_form_email_settings || {}),
+  };
+}
+
+/** Converts the form into app_settings rows, keyed by setting_key. */
+function rowsFromForm(form, raw) {
+  const contact = raw.app_contact_info && typeof raw.app_contact_info === 'object' ? raw.app_contact_info : {};
+  return {
+    company_name: form.company_name.trim(),
+    app_contact_info: { ...contact, ...Object.fromEntries(Object.entries(form.contact).map(([k, v]) => [k, v.trim()])) },
+    seo_meta_title: form.seo_meta_title.trim(),
+    seo_meta_description: { description: form.seo_meta_description.trim() },
+    seo_keywords: form.seo_keywords.trim(),
+    og_title: form.og_title.trim(),
+    og_description: form.og_description.trim(),
+    og_url: form.og_url.trim(),
+    booking_form_email_settings: configFromNotifications(form.notifications, raw.booking_form_email_settings || {}),
+  };
+}
+
+function validate(form) {
+  const errors = {};
+  if (form.contact.email && !EMAIL_RE.test(form.contact.email.trim())) errors.contact_email = 'Enter a valid email address';
+  if (form.og_url && !/^https?:\/\/\S+$/i.test(form.og_url.trim())) errors.og_url = 'Enter a full URL starting with https://';
+  const n = form.notifications;
+  const admins = splitEmails(n.admin_emails);
+  if (n.enabled && admins.length === 0) errors.admin_emails = 'Add at least one address, or turn notifications off';
+  if (admins.some((e) => !EMAIL_RE.test(e))) errors.admin_emails = 'One or more addresses are not valid';
+  if (n.enabled && n.superadmin_enabled && !EMAIL_RE.test(n.superadmin_email.trim())) {
+    errors.superadmin_email = 'Enter the super admin’s email address';
+  }
+  return errors;
+}
+
+/** Which section each validation error belongs to, for the side nav badges. */
+const ERROR_SECTION = { contact_email: 'general', og_url: 'seo', admin_emails: 'notifications', superadmin_email: 'notifications' };
+
+// ---------------------------------------------------------------------------
+// Small UI building blocks
+// ---------------------------------------------------------------------------
+
+function Card({ title, description, action, children, className = '' }) {
+  return (
+    <section className={`bg-white rounded-xl border border-gray-200 shadow-sm ${className}`}>
+      {(title || action) && (
+        <header className="flex items-start justify-between gap-4 px-5 sm:px-6 pt-5">
+          <div>
+            {title && <h3 className="text-sm font-semibold text-gray-900">{title}</h3>}
+            {description && <p className="text-sm text-gray-500 mt-0.5">{description}</p>}
+          </div>
+          {action}
+        </header>
+      )}
+      <div className="px-5 sm:px-6 py-5">{children}</div>
+    </section>
+  );
+}
+
+function Field({ label, hint, error, htmlFor, children, counter }) {
+  return (
+    <div>
+      <div className="flex items-baseline justify-between mb-1.5">
+        <label htmlFor={htmlFor} className="text-sm font-medium text-gray-700">
+          {label}
+        </label>
+        {counter}
+      </div>
+      {children}
+      {error ? (
+        <p className="text-xs text-red-600 mt-1.5 flex items-center gap-1">
+          <Icon name="AlertCircle" size={12} /> {error}
+        </p>
+      ) : (
+        hint && <p className="text-xs text-gray-500 mt-1.5">{hint}</p>
+      )}
+    </div>
+  );
+}
+
+function CharCount({ value, ideal, max }) {
+  const n = value.length;
+  const tone = n === 0 ? 'text-gray-400' : n > max ? 'text-red-600' : n >= ideal[0] && n <= ideal[1] ? 'text-emerald-600' : 'text-amber-600';
+  return (
+    <span className={`text-xs tabular-nums ${tone}`}>
+      {n}/{max}
+    </span>
+  );
+}
+
+function Toggle({ checked, onChange, label, id, disabled }) {
+  return (
+    <button
+      type="button"
+      id={id}
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/40 disabled:opacity-40 disabled:cursor-not-allowed ${
+        checked ? 'bg-primary' : 'bg-gray-300'
+      }`}
+    >
+      <span
+        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-5' : 'translate-x-0.5'
+        }`}
+      />
+    </button>
+  );
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return typeof window !== 'undefined' ? window.location.host : 'goshuttle.ph';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+
+const AppSettings = ({ onNavigate }) => {
   const { user } = useAuth();
   const { refreshMetaTags } = useAppSettings();
-  const navigate = useNavigate();
-  const [settings, setSettings] = useState({
-    app_logo_url: '',
-    app_meta_description: '',
-    app_contact_info: '',
-    fleet_capacity_limits: '',
-    branding_logo: '',
-    favicon_logo: '',
-    mobile_logo: '',
-    seo_meta_title: '',
-    seo_meta_description: '',
-    seo_keywords: '',
-    og_title: '',
-    og_description: '',
-    og_image: '',
-    og_url: '',
-    company_name: ''
-  });
 
-  // Simplified email settings state with clearer structure
-  const [emailSettings, setEmailSettings] = useState({
-    // Admin Email Configuration
-    admin_email: '',
-    admin_name: 'GoShuttle Admin',
-    booking_notifications_enabled: true,
-    
-    // Email Templates
-    booking_subject: 'New Booking Request #{booking_id}',
-    sender_name: 'GoShuttle Pro',
-    sender_email: 'noreply@goshuttlepro.com',
-    
-    // Notification Types
-    notify_new_booking: true,
-    notify_booking_confirmed: true,
-    notify_booking_cancelled: true,
-    notify_payment_received: false,
-
-    // Multi-role recipients
-    superadmin_email: '',
-    superadmin_enabled: true,
-    superadmin_notify_new_booking: true,
-    superadmin_notify_confirmed: true,
-    superadmin_notify_cancelled: true,
-    superadmin_notify_payment: true,
-    superadmin_notify_driver_signup: true,
-
-    admin_notify_new_booking: true,
-    admin_notify_confirmed: true,
-    admin_notify_cancelled: true,
-    admin_notify_payment: false,
-    admin_notify_driver_signup: true,
-
-    corporate_email: '',
-    corporate_enabled: true,
-    corporate_notify_new_booking: true,
-    corporate_notify_confirmed: true,
-    corporate_notify_cancelled: true,
-    corporate_notify_payment: true,
-    corporate_notify_driver_signup: false,
-
-    partner_email: '',
-    partner_enabled: false,
-    partner_notify_new_booking: true,
-    partner_notify_confirmed: true,
-    partner_notify_cancelled: true,
-    partner_notify_payment: false,
-    partner_notify_driver_signup: false,
-  });
-
-  const [showEmailTemplateModal, setShowEmailTemplateModal] = useState(false);
-
+  const [raw, setRaw] = useState({});
+  const [form, setForm] = useState(null);
+  const [initial, setInitial] = useState(null);
+  const [images, setImages] = useState({});
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-
-  // ENHANCED: Add separate state for different section messages
-  const [sectionMessages, setSectionMessages] = useState({
-    email: { success: '', error: '', info: '' },
-    logo: { success: '', error: '', info: '' },
-    general: { success: '', error: '', info: '' }
+  const [showErrors, setShowErrors] = useState(false);
+  const [toast, setToast] = useState(null);
+  const [section, setSection] = useState(() => {
+    if (typeof window === 'undefined') return 'general';
+    const fromHash = window.location.hash.replace('#settings-', '');
+    return SECTIONS.some((s) => s.id === fromHash) ? fromHash : 'general';
   });
 
-  useEffect(() => {
-    loadSettings();
+  const notify = useCallback((type, text) => {
+    setToast({ type, text, id: Date.now() });
   }, []);
 
-  const loadSettings = async () => {
-    try {
-      setLoading(true);
-      const { data, error } = await supabase
-        ?.from('app_settings')
-        ?.select('*');
+  useEffect(() => {
+    if (!toast) return undefined;
+    const t = setTimeout(() => setToast(null), toast.type === 'error' ? 7000 : 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
 
-      if (error) {
-        setError('Failed to load settings: ' + error?.message);
-        return;
-      }
-
-      // Convert array to object for easier handling
-      const settingsObj = {};
-      data?.forEach(setting => {
-        settingsObj[setting.setting_key] = setting?.setting_value;
-      });
-
-      setSettings({
-        app_logo_url: settingsObj?.app_logo_url?.url || '',
-        app_meta_description: settingsObj?.app_meta_description?.description || '',
-        app_contact_info: JSON.stringify(settingsObj?.app_contact_info || {}, null, 2),
-        fleet_capacity_limits: JSON.stringify(settingsObj?.fleet_capacity_limits || {}, null, 2),
-        branding_logo: settingsObj?.branding_logo?.url || '',
-        favicon_logo: settingsObj?.favicon_logo?.url || '',
-        mobile_logo: settingsObj?.mobile_logo?.url || '',
-        seo_meta_title: settingsObj?.seo_meta_title || '',
-        seo_meta_description: settingsObj?.seo_meta_description?.description || '',
-        seo_keywords: settingsObj?.seo_keywords || '',
-        og_title: settingsObj?.og_title || '',
-        og_description: settingsObj?.og_description || '',
-        og_image: settingsObj?.og_image?.url || '',
-        og_url: settingsObj?.og_url || '',
-        company_name: settingsObj?.company_name || ''
-      });
-
-      // Parse email settings with simplified structure
-      const emailConfig = settingsObj?.booking_form_email_settings || {};
-      setEmailSettings({
-              admin_email: Array.isArray(emailConfig?.admin_emails) && emailConfig?.admin_emails?.length > 0
-        ? emailConfig?.admin_emails?.join(', ')
-        : Array.isArray(emailConfig?.to_emails) ? emailConfig?.to_emails?.join(', ') : emailConfig?.admin_email || '',
-        admin_name: emailConfig?.admin_name || 'GoShuttle Admin',
-        booking_notifications_enabled: emailConfig?.booking_notifications_enabled !== false,
-        
-        booking_subject: emailConfig?.subject_template || 'New Booking Request #{booking_id}',
-        sender_name: emailConfig?.from_name || 'GoShuttle Pro',
-        sender_email: emailConfig?.from_email || 'noreply@goshuttlepro.com',
-        
-        notify_new_booking: emailConfig?.notification_triggers?.new_booking !== false,
-        notify_booking_confirmed: emailConfig?.notification_triggers?.booking_confirmed !== false,
-        notify_booking_cancelled: emailConfig?.notification_triggers?.booking_cancelled !== false,
-        notify_payment_received: emailConfig?.notification_triggers?.payment_received || false,
-
-        // Multi-role recipients
-        superadmin_email: emailConfig?.role_recipients?.superadmin?.email || '',
-        superadmin_enabled: emailConfig?.role_recipients?.superadmin?.enabled !== false,
-        superadmin_notify_new_booking: emailConfig?.role_recipients?.superadmin?.triggers?.new_booking !== false,
-        superadmin_notify_confirmed: emailConfig?.role_recipients?.superadmin?.triggers?.booking_confirmed !== false,
-        superadmin_notify_cancelled: emailConfig?.role_recipients?.superadmin?.triggers?.booking_cancelled !== false,
-        superadmin_notify_payment: emailConfig?.role_recipients?.superadmin?.triggers?.payment_received !== false,
-        superadmin_notify_driver_signup: emailConfig?.role_recipients?.superadmin?.triggers?.driver_signup !== false,
-
-        admin_notify_new_booking: emailConfig?.role_recipients?.admin?.triggers?.new_booking !== false,
-        admin_notify_confirmed: emailConfig?.role_recipients?.admin?.triggers?.booking_confirmed !== false,
-        admin_notify_cancelled: emailConfig?.role_recipients?.admin?.triggers?.booking_cancelled !== false,
-        admin_notify_payment: emailConfig?.role_recipients?.admin?.triggers?.payment_received || false,
-        admin_notify_driver_signup: emailConfig?.role_recipients?.admin?.triggers?.driver_signup !== false,
-
-        corporate_email: emailConfig?.role_recipients?.corporate?.email || '',
-        corporate_enabled: emailConfig?.role_recipients?.corporate?.enabled || false,
-        corporate_notify_new_booking: emailConfig?.role_recipients?.corporate?.triggers?.new_booking !== false,
-        corporate_notify_confirmed: emailConfig?.role_recipients?.corporate?.triggers?.booking_confirmed !== false,
-        corporate_notify_cancelled: emailConfig?.role_recipients?.corporate?.triggers?.booking_cancelled !== false,
-        corporate_notify_payment: emailConfig?.role_recipients?.corporate?.triggers?.payment_received !== false,
-        corporate_notify_driver_signup: emailConfig?.role_recipients?.corporate?.triggers?.driver_signup || false,
-
-        partner_email: emailConfig?.role_recipients?.partner?.email || '',
-        partner_enabled: emailConfig?.role_recipients?.partner?.enabled || false,
-        partner_notify_new_booking: emailConfig?.role_recipients?.partner?.triggers?.new_booking !== false,
-        partner_notify_confirmed: emailConfig?.role_recipients?.partner?.triggers?.booking_confirmed !== false,
-        partner_notify_cancelled: emailConfig?.role_recipients?.partner?.triggers?.booking_cancelled !== false,
-        partner_notify_payment: emailConfig?.role_recipients?.partner?.triggers?.payment_received || false,
-        partner_notify_driver_signup: emailConfig?.role_recipients?.partner?.triggers?.driver_signup || false,
-      });
-
-    } catch (error) {
-      setError('An unexpected error occurred while loading settings');
-    } finally {
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    const { data, error } = await supabase?.from('app_settings')?.select('setting_key, setting_value');
+    if (error) {
+      setLoadError(error.message || 'Could not load settings');
       setLoading(false);
+      return;
     }
+    const obj = {};
+    (data || []).forEach((row) => {
+      obj[row.setting_key] = row.setting_value;
+    });
+    const f = formFromSettings(obj);
+    setRaw(obj);
+    setForm(f);
+    setInitial(f);
+    setImages(Object.fromEntries([...BRAND_IMAGES.map((i) => i.key), 'og_image'].map((k) => [k, obj[k]?.url || ''])));
+    setShowErrors(false);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const goTo = (id) => {
+    setSection(id);
+    if (typeof window !== 'undefined') window.history.replaceState(null, '', `#settings-${id}`);
   };
 
-  // ENHANCED: Clear messages with timeout and make them more visible - MODIFIED for persistent error messages
-  const clearSectionMessages = (section, delay = 8000, messageType = 'auto') => {
-    setTimeout(() => {
-      setSectionMessages(prev => {
-        const currentMessages = prev?.[section];
-        
-        // CRITICAL FIX: Only auto-clear success and info messages, keep error messages until manually dismissed
-        if (messageType === 'auto' && currentMessages?.error) {
-          // Don't clear error messages automatically - they persist until manually dismissed
-          return {
-            ...prev,
-            [section]: {
-              success: '',
-              info: '',
-              error: currentMessages?.error // Keep error message
-            }
-          };
-        }
-        
-        // Clear all messages for manual dismissal or if no error
-        return {
-          ...prev,
-          [section]: { success: '', error: '', info: '' }
-        };
-      });
-    }, delay);
-  };
-
-  // ENHANCED: Set section-specific messages with better visual feedback - MODIFIED for persistent errors
-  const setSectionMessage = (section, type, message) => {
-    setSectionMessages(prev => ({
-      ...prev,
-      [section]: {
-        ...prev?.[section],
-        [type]: message,
-        [type === 'success' ? 'error' : type === 'error' ? 'success' : type === 'info' ? 'error' : 'success']: '' // Clear opposite message type
+  // ---- dirty tracking ----------------------------------------------------
+  const changedKeys = useMemo(() => {
+    if (!form || !initial) return [];
+    const now = rowsFromForm(form, raw);
+    const before = rowsFromForm(initial, raw);
+    return Object.keys(now).filter((k) => {
+      if (k === 'booking_form_email_settings') {
+        const strip = ({ updated_at, ...rest }) => rest;
+        return JSON.stringify(strip(now[k])) !== JSON.stringify(strip(before[k]));
       }
-    }));
-    
-    // CRITICAL FIX: Only auto-clear non-error messages
-    if (type !== 'error') {
-      clearSectionMessages(section, 8000, 'auto');
-    }
+      return JSON.stringify(now[k]) !== JSON.stringify(before[k]);
+    });
+  }, [form, initial, raw]);
+  const dirty = changedKeys.length > 0;
 
-    // Add visual feedback with scroll to message
-    setTimeout(() => {
-      const messageElement = document?.querySelector(`[data-section-message="${section}"]`);
-      if (messageElement) {
-        messageElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        // Add pulse animation
-        messageElement?.classList?.add('animate-pulse');
-        setTimeout(() => messageElement?.classList?.remove('animate-pulse'), 2000);
-      }
-    }, 100);
-  };
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
 
-  const handleSave = async (settingKey, settingValue, section = 'general') => {
-    try {
-      setSaving(true);
-      setSectionMessage(section, 'info', `💾 Saving ${settingKey?.replace('_', ' ')}...`); // Show saving state
-      
-      let formattedValue;
-      
-      // Format different types of settings
-      switch (settingKey) {
-        case 'app_logo_url':
-          formattedValue = { 
-            url: settingValue,
-            alt: "GoShuttle Pro transportation company logo with blue and white design"
-          };
-          break;
-        case 'branding_logo':
-          formattedValue = {
-            url: settingValue,
-            alt: "Company branding logo for admin dashboard and marketing materials"
-          };
-          break;
-        case 'favicon_logo':
-          formattedValue = {
-            url: settingValue,
-            alt: "Website favicon logo for browser tabs and bookmarks"
-          };
-          break;
-        case 'mobile_logo':
-          formattedValue = {
-            url: settingValue,
-            alt: "Mobile app logo optimized for mobile devices and responsive design"
-          };
-          break;
-        case 'app_meta_description': case'seo_meta_description':
-          formattedValue = { description: settingValue };
-          break;
-        case 'og_image':
-          formattedValue = {
-            url: settingValue,
-            alt: "Social media sharing image for GoShuttle Pro transportation service"
-          };
-          break;
-        case 'app_contact_info': case'fleet_capacity_limits':
-          try {
-            formattedValue = JSON.parse(settingValue);
-          } catch (e) {
-            setSectionMessage(section, 'error', `❌ Invalid JSON format in ${settingKey}`);
-            return;
-          }
-          break;
-        case 'booking_form_email_settings':
-        case 'payment_processors_settings':
-          formattedValue = settingValue; // Already formatted
-          break;
-        default:
-          formattedValue = settingValue;
-      }
+  const errors = useMemo(() => (form ? validate(form) : {}), [form]);
+  const visibleErrors = showErrors ? errors : {};
+  const sectionsWithErrors = new Set(Object.keys(visibleErrors).map((k) => ERROR_SECTION[k]));
 
-      const { error } = await supabase
-        ?.from('app_settings')
-        ?.upsert({
-          setting_key: settingKey,
-          setting_value: formattedValue,
-          updated_at: new Date()?.toISOString(),
-          updated_by: user?.id
-        }, {
-          onConflict: 'setting_key'
-        });
+  const set = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
+  const setContact = (key, value) => setForm((prev) => ({ ...prev, contact: { ...prev.contact, [key]: value } }));
+  const setNotif = (patch) => setForm((prev) => ({ ...prev, notifications: { ...prev.notifications, ...patch } }));
 
-      if (error) {
-        setSectionMessage(section, 'error', `❌ Failed to save ${settingKey?.replace('_', ' ')}: ${error?.message}`);
-        return;
-      }
-
-      // Refresh meta tags and favicon after successful save
-      setTimeout(() => {
-        refreshMetaTags();
-      }, 100);
-
-      setSectionMessage(section, 'success', `✅ ${settingKey?.replace('_', ' ')} saved successfully! Changes are now active.`);
-    } catch (error) {
-      setSectionMessage(section, 'error', `❌ Failed to save ${settingKey?.replace('_', ' ')}: An unexpected error occurred`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleLogoUpload = (logoType) => (uploadResult) => {
-    if (uploadResult?.signedUrl) {
-      setSectionMessage('logo', 'info', `🔄 Processing ${logoType?.replace('_', ' ')} upload...`);
-      
-      // Update local state
-      setSettings(prev => ({
-        ...prev,
-        [logoType]: uploadResult?.signedUrl
-      }));
-      
-      // Save to database with section-specific feedback
-      handleSave(logoType, uploadResult?.signedUrl, 'logo');
-    }
-  };
-
-  const saveEmailSettings = async () => {
-    try {
-      setSaving(true);
-      setSectionMessage('email', 'info', '💾 Saving email notification settings...');
-
-      // Validate required fields
-      if (emailSettings?.booking_notifications_enabled && !emailSettings?.admin_email) {
-        setSectionMessage('email', 'error', '❌ Admin email is required when notifications are enabled');
-        return;
-      }
-
-      // Parse multiple emails from comma-separated string
-      const adminEmails = emailSettings?.admin_email
-        ? emailSettings?.admin_email?.split(',')?.map(e => e?.trim())?.filter(e => e?.length > 0)
-        : [];
-
-      // Convert form data to structured JSON
-      const emailConfig = {
-        admin_email: adminEmails?.[0] || emailSettings?.admin_email || '',
-        admin_emails: adminEmails,
-        admin_name: emailSettings?.admin_name,
-        booking_notifications_enabled: emailSettings?.booking_notifications_enabled,
-        
-        subject_template: emailSettings?.booking_subject,
-        from_name: emailSettings?.sender_name,
-        from_email: emailSettings?.sender_email,
-        
-        notification_triggers: {
-          new_booking: emailSettings?.notify_new_booking,
-          booking_confirmed: emailSettings?.notify_booking_confirmed,
-          booking_cancelled: emailSettings?.notify_booking_cancelled,
-          payment_received: emailSettings?.notify_payment_received
-        },
-
-        // Multi-role recipients configuration
-        role_recipients: {
-          superadmin: {
-            email: emailSettings?.superadmin_email,
-            enabled: emailSettings?.superadmin_enabled,
-            triggers: {
-              new_booking: emailSettings?.superadmin_notify_new_booking,
-              booking_confirmed: emailSettings?.superadmin_notify_confirmed,
-              booking_cancelled: emailSettings?.superadmin_notify_cancelled,
-              payment_received: emailSettings?.superadmin_notify_payment,
-              driver_signup: emailSettings?.superadmin_notify_driver_signup,
-            }
-          },
-          admin: {
-            email: adminEmails?.[0] || emailSettings?.admin_email || '',
-            emails: adminEmails,
-            enabled: true,
-            triggers: {
-              new_booking: emailSettings?.admin_notify_new_booking,
-              booking_confirmed: emailSettings?.admin_notify_confirmed,
-              booking_cancelled: emailSettings?.admin_notify_cancelled,
-              payment_received: emailSettings?.admin_notify_payment,
-              driver_signup: emailSettings?.admin_notify_driver_signup,
-            }
-          },
-          corporate: {
-            email: emailSettings?.corporate_email,
-            enabled: emailSettings?.corporate_enabled,
-            triggers: {
-              new_booking: emailSettings?.corporate_notify_new_booking,
-              booking_confirmed: emailSettings?.corporate_notify_confirmed,
-              booking_cancelled: emailSettings?.corporate_notify_cancelled,
-              payment_received: emailSettings?.corporate_notify_payment,
-              driver_signup: emailSettings?.corporate_notify_driver_signup,
-            }
-          },
-          partner: {
-            email: emailSettings?.partner_email,
-            enabled: emailSettings?.partner_enabled,
-            triggers: {
-              new_booking: emailSettings?.partner_notify_new_booking,
-              booking_confirmed: emailSettings?.partner_notify_confirmed,
-              booking_cancelled: emailSettings?.partner_notify_cancelled,
-              payment_received: emailSettings?.partner_notify_payment,
-              driver_signup: emailSettings?.partner_notify_driver_signup,
-            }
-          }
-        },
-
-        // Legacy compatibility
-        to_emails: adminEmails?.length > 0 ? adminEmails : [emailSettings?.admin_email],
-        updated_at: new Date()?.toISOString()
-      };
-
-      await handleSave('booking_form_email_settings', emailConfig, 'email');
-      setSectionMessage('email', 'success', '✅ Email notification settings saved successfully! Your email configuration is now active and will handle all booking notifications.');
-    } catch (error) {
-      setSectionMessage('email', 'error', '❌ Failed to save email settings: An unexpected error occurred while saving your configuration');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleSubmit = async (e) => {
-    e?.preventDefault();
-    
-    // Enhanced save with section-specific feedback
-    setSectionMessage('general', 'info', '💾 Saving general application settings...');
-    
-    // Save general settings including new SEO and social media fields
-    const generalSettings = [
-      { key: 'app_logo_url', value: settings?.app_logo_url },
-      { key: 'app_meta_description', value: settings?.app_meta_description },
-      { key: 'app_contact_info', value: settings?.app_contact_info },
-      { key: 'fleet_capacity_limits', value: settings?.fleet_capacity_limits },
-      { key: 'seo_meta_title', value: settings?.seo_meta_title },
-      { key: 'seo_meta_description', value: settings?.seo_meta_description },
-      { key: 'seo_keywords', value: settings?.seo_keywords },
-      { key: 'og_title', value: settings?.og_title },
-      { key: 'og_description', value: settings?.og_description },
-      { key: 'og_image', value: settings?.og_image },
-      { key: 'og_url', value: settings?.og_url },
-      { key: 'company_name', value: settings?.company_name }
-    ];
-
-    try {
-      // Save general settings first
-      for (const setting of generalSettings) {
-        if (setting?.value) {
-          await handleSave(setting?.key, setting?.value, 'general');
-        }
-      }
-
-      setSectionMessage('general', 'success', '✅ All general settings saved successfully! Your application configuration has been updated.');
-    } catch (error) {
-      setSectionMessage('general', 'error', '❌ Failed to save some settings. Please review your input and try again.');
-    }
-  };
-
-  // ENHANCED: Render section-specific messages with better styling and positioning - MODIFIED for persistent errors
-  const renderSectionMessage = (section) => {
-    const messages = sectionMessages?.[section];
-    if (!messages?.success && !messages?.error && !messages?.info) return null;
-
-    const messageType = messages?.success ? 'success' : messages?.error ? 'error' : 'info';
-    const messageContent = messages?.success || messages?.error || messages?.info;
-
-    return (
-      <div 
-        data-section-message={section}
-        className={`p-4 rounded-lg border mb-6 transition-all duration-300 ${
-          messageType === 'success' ? 'bg-green-50 border-green-200 shadow-green-100' : 
-          messageType === 'error' ? 'bg-red-50 border-red-200 shadow-red-100' :
-          'bg-blue-50 border-blue-200 shadow-blue-100'
-        } shadow-lg ${messageType === 'error' ? 'ring-2 ring-red-200' : ''}`}
-      >
-        <div className="flex items-start">
-          <Icon 
-            name={messageType === 'success' ? "CheckCircle" : messageType === 'error' ? "AlertCircle" : "Info"} 
-            className={`mt-0.5 mr-3 ${
-              messageType === 'success' ? 'text-green-500' : 
-              messageType === 'error' ? 'text-red-500' : 'text-blue-500'
-            }`} 
-            size={20} 
-          />
-          <div className="flex-1">
-            <p className={`text-sm font-medium ${
-              messageType === 'success' ? 'text-green-800' : 
-              messageType === 'error' ? 'text-red-800' : 'text-blue-800'
-            }`}>
-              {messageContent}
-            </p>
-            {messageType === 'success' && (
-              <p className="text-xs text-gray-600 mt-1">
-                Changes have been applied to your GoShuttle Pro application.
-              </p>
-            )}
-            {messageType === 'error' && (
-              <p className="text-xs text-red-600 mt-1 font-medium">
-                ⚠️ This error message will remain visible until you dismiss it manually.
-              </p>
-            )}
-          </div>
-          {/* ENHANCED: Manual dismiss button with better styling for errors */}
-          <button
-            onClick={() => {
-              setSectionMessages(prev => {
-                const currentMessages = prev?.[section];
-                return {
-                  ...prev,
-                  [section]: {
-                    success: '',
-                    error: '',
-                    info: ''
-                  }
-                };
-              });
-              // Also clear any auto-clear timeout for this section
-              clearSectionMessages(section, 0, 'manual');
-            }}
-            className={`ml-2 p-1.5 rounded-full hover:bg-white hover:bg-opacity-50 transition-colors ${
-              messageType === 'success' ? 'text-green-400 hover:text-green-600' : 
-              messageType === 'error' ? 'text-red-400 hover:text-red-600 bg-red-100 hover:bg-red-200' : 'text-blue-400 hover:text-blue-600'
-            } ${messageType === 'error' ? 'ring-1 ring-red-300' : ''}`}
-            title={messageType === 'error' ? 'Click to dismiss this error message' : 'Dismiss notification'}
-          >
-            <Icon name="X" size={16} />
-          </button>
-        </div>
-      </div>
+  // ---- persistence -------------------------------------------------------
+  const upsertRows = async (rows) => {
+    const { error } = await supabase?.from('app_settings')?.upsert(
+      rows.map(([setting_key, setting_value]) => ({
+        setting_key,
+        setting_value,
+        updated_at: new Date().toISOString(),
+        updated_by: user?.id,
+      })),
+      { onConflict: 'setting_key' },
     );
+    if (error) throw new Error(error.message);
+    setRaw((prev) => ({ ...prev, ...Object.fromEntries(rows) }));
   };
 
+  const save = async () => {
+    if (Object.keys(errors).length) {
+      setShowErrors(true);
+      const first = ERROR_SECTION[Object.keys(errors)[0]];
+      if (first) goTo(first);
+      notify('error', 'Fix the highlighted fields before saving.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const all = rowsFromForm(form, raw);
+      await upsertRows(changedKeys.map((k) => [k, all[k]]));
+      setInitial(form);
+      setShowErrors(false);
+      setTimeout(() => refreshMetaTags?.(), 100);
+      notify('success', 'Settings saved.');
+    } catch (err) {
+      notify('error', `Could not save settings: ${err.message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const discard = () => {
+    setForm(initial);
+    setShowErrors(false);
+  };
+
+  const saveImage = async (key, result) => {
+    const url = result?.url || result?.signedUrl || '';
+    setImages((prev) => ({ ...prev, [key]: url }));
+    try {
+      await upsertRows([[key, { url, alt: IMAGE_ALT[key] }]]);
+      setTimeout(() => refreshMetaTags?.(), 100);
+      notify('success', url ? 'Image updated.' : 'Image removed.');
+    } catch (err) {
+      notify('error', `Could not save image: ${err.message}`);
+    }
+  };
+
+  /** Keeps the sender shown in booking email settings in step with the mailbox. */
+  const syncSender = async (mailbox) => {
+    if (!mailbox) return;
+    const current = raw.booking_form_email_settings || {};
+    const next = {
+      ...current,
+      from_name: mailbox.from_name || current.from_name,
+      from_email: mailbox.from_email || mailbox.username || current.from_email,
+    };
+    try {
+      await upsertRows([['booking_form_email_settings', next]]);
+    } catch {
+      // the mailbox itself saved; the sender label will sync on the next save
+    }
+  };
+
+  // ---- render ------------------------------------------------------------
   if (loading) {
     return (
-      <div className="flex items-center justify-center py-12">
-        <Icon name="Loader2" className="animate-spin mr-2" size={20} />
-        <span className="text-gray-600">Loading settings...</span>
+      <div className="flex items-center justify-center py-24 text-gray-500 text-sm">
+        <Icon name="Loader2" className="animate-spin mr-2" size={18} />
+        Loading settings…
       </div>
     );
   }
 
-  return (
-    <div className="space-y-8">
-      {/* ENHANCED: Better page header with title and description */}
-      <div className="bg-white rounded-lg border border-gray-200 p-6">
-        <div className="flex items-center space-x-3 mb-4">
-          <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center">
-            <Icon name="Settings" className="text-blue-600" size={24} />
-          </div>
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900">Application Settings</h1>
-            <p className="text-gray-600 mt-1">
-              Configure your GoShuttle Pro application branding, email notifications, payment processors, and system settings
-            </p>
-          </div>
-        </div>
-
-        {/* Quick Navigation Pills */}
-        <div className="flex flex-wrap gap-2">
-          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
-            <Icon name="Image" size={12} className="mr-1" />
-            Logo Management
-          </span>
-          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">
-            <Icon name="Mail" size={12} className="mr-1" />
-            Email Notifications
-          </span>
-          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-orange-100 text-orange-800">
-            <Icon name="Search" size={12} className="mr-1" />
-            SEO & Meta Tags
-          </span>
-        </div>
+  if (loadError) {
+    return (
+      <div className="max-w-lg mx-auto bg-white border border-red-200 rounded-xl p-6 text-center">
+        <Icon name="AlertTriangle" className="mx-auto text-red-500 mb-2" size={24} />
+        <p className="text-sm text-gray-800 font-medium">Settings could not be loaded</p>
+        <p className="text-sm text-gray-500 mt-1">{loadError}</p>
+        <button type="button" onClick={load} className="mt-4 px-4 py-2 text-sm font-medium rounded-lg bg-primary text-white hover:opacity-90">
+          Try again
+        </button>
       </div>
-      {/* Global Status Messages */}
-      {error && (
-        <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-          <div className="flex">
-            <Icon name="AlertCircle" className="text-red-400 mt-0.5" size={20} />
-            <div className="ml-3">
-              <p className="text-sm text-red-600">{error}</p>
-            </div>
-          </div>
-        </div>
-      )}
-      {success && (
-        <div className="bg-green-50 border border-green-200 rounded-lg p-4">
-          <div className="flex">
-            <Icon name="CheckCircle" className="text-green-400 mt-0.5" size={20} />
-            <div className="ml-3">
-              <p className="text-sm text-green-600">{success}</p>
-            </div>
-          </div>
-        </div>
-      )}
-      <form onSubmit={handleSubmit} className="space-y-8">
-        {/* Logo Upload Section */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h3 className="text-lg font-medium text-gray-900 flex items-center">
-                <Icon name="Image" className="mr-2" size={20} />
-                Logo & Branding Management
-              </h3>
-              <p className="text-sm text-gray-600 mt-1">
-                Upload and manage your company logos for different applications (header, favicon, mobile)
-              </p>
-            </div>
-            <div className="text-xs text-gray-500 bg-gray-50 px-3 py-1 rounded-full">
-              Auto-saves on upload
-            </div>
-          </div>
-          
-          {renderSectionMessage('logo')}
-          
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="space-y-2">
-              <div className="flex items-center space-x-2 mb-3">
-                <Icon name="Globe" size={16} className="text-gray-500" />
-                <h4 className="font-medium text-gray-900">Main Website Logo</h4>
-              </div>
-              <ImageUpload
-                bucketName="mainbucket"
-                onUploadSuccess={handleLogoUpload('branding_logo')}
-                onUploadError={(error) => setSectionMessage('logo', 'error', '❌ Logo upload failed: ' + error)}
-                currentImageUrl={settings?.branding_logo}
-                userId={user?.id}
-                folder="branding"
-                title="Main Logo"
-                description="Company logo for headers and branding"
-                maxSizeText="10MB"
-              />
-            </div>
+    );
+  }
 
-            <div className="space-y-2">
-              <div className="flex items-center space-x-2 mb-3">
-                <Icon name="Monitor" size={16} className="text-gray-500" />
-                <h4 className="font-medium text-gray-900">Browser Favicon</h4>
-              </div>
-              <ImageUpload
-                bucketName="mainbucket"
-                onUploadSuccess={handleLogoUpload('favicon_logo')}
-                onUploadError={(error) => setSectionMessage('logo', 'error', '❌ Favicon upload failed: ' + error)}
-                currentImageUrl={settings?.favicon_logo}
-                userId={user?.id}
-                folder="favicon"
-                title="Favicon"
-                description="Browser tab icon (16x16px recommended)"
-                maxSizeText="10MB"
-              />
-            </div>
+  const active = SECTIONS.find((s) => s.id === section) || SECTIONS[0];
+  const n = form.notifications;
+  const previewTitle = form.seo_meta_title || form.company_name || 'GoShuttle Pro';
+  const previewDescription = form.seo_meta_description || 'Professional shuttle service in Metro Manila.';
+  const siteUrl = form.og_url || (typeof window !== 'undefined' ? window.location.origin : '');
 
-            <div className="space-y-2">
-              <div className="flex items-center space-x-2 mb-3">
-                <Icon name="Smartphone" size={16} className="text-gray-500" />
-                <h4 className="font-medium text-gray-900">Mobile Logo</h4>
-              </div>
-              <ImageUpload
-                bucketName="mainbucket"
-                onUploadSuccess={handleLogoUpload('mobile_logo')}
-                onUploadError={(error) => setSectionMessage('logo', 'error', '❌ Mobile logo upload failed: ' + error)}
-                currentImageUrl={settings?.mobile_logo}
-                userId={user?.id}
-                folder="mobile"
-                title="Mobile Logo"
-                description="Mobile-optimized logo for responsive design"
-                maxSizeText="10MB"
-              />
-            </div>
+  return (
+    <div className="max-w-6xl mx-auto pb-24">
+      <div className="flex flex-col lg:flex-row gap-6 lg:gap-8">
+        {/* Section navigation */}
+        <nav aria-label="Settings sections" className="lg:w-56 lg:flex-shrink-0">
+          <ul className="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible -mx-1 px-1 pb-1 lg:sticky lg:top-6">
+            {SECTIONS.map((s) => {
+              const isActive = s.id === section;
+              return (
+                <li key={s.id} className="flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => goTo(s.id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
+                      isActive ? 'bg-white text-gray-900 shadow-sm ring-1 ring-gray-200' : 'text-gray-600 hover:text-gray-900 hover:bg-white/70'
+                    }`}
+                  >
+                    <Icon name={s.icon} size={16} className={isActive ? 'text-primary' : 'text-gray-400'} />
+                    <span className="flex-1 text-left">{s.label}</span>
+                    {sectionsWithErrors.has(s.id) && <span className="h-2 w-2 rounded-full bg-red-500" aria-label="Has errors" />}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        {/* Section content */}
+        <div className="flex-1 min-w-0 space-y-5">
+          <div>
+            <h2 className="text-xl font-semibold text-gray-900">{active.label}</h2>
+            <p className="text-sm text-gray-500 mt-0.5">{active.description}</p>
           </div>
 
-          <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
-            <div className="flex items-start">
-              <Icon name="Info" className="text-blue-500 mt-0.5 mr-2" size={16} />
-              <div className="text-sm text-blue-700">
-                <p className="font-medium mb-1">Logo Upload Tips:</p>
-                <ul className="text-xs space-y-1">
-                  <li>• Main Logo: PNG/SVG with transparent background (recommended: 200x60px)</li>
-                  <li>• Favicon: Square format, 16x16px or 32x32px for best browser compatibility</li>
-                  <li>• Mobile Logo: Optimized for small screens, max width 150px</li>
-                  <li>• All uploads are automatically saved and applied immediately</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* SEO & Meta Tags Section */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h3 className="text-lg font-medium text-gray-900 flex items-center">
-                <Icon name="Search" className="mr-2" size={20} />
-                SEO & Meta Tags Configuration
-              </h3>
-              <p className="text-sm text-gray-600 mt-1">
-                Configure meta tags for better search engine visibility and ranking
-              </p>
-            </div>
-          </div>
-          
-          <div className="space-y-6">
-            {/* Company Name */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="Building" size={14} className="inline mr-1" />
-                Company Name
-              </label>
-              <Input
-                type="text"
-                value={settings?.company_name}
-                onChange={(e) => setSettings(prev => ({ ...prev, company_name: e?.target?.value }))}
-                placeholder="GoShuttle Pro"
-              />
-              <p className="text-xs text-gray-500 mt-1">Official company name for branding and legal purposes</p>
-            </div>
-
-            {/* SEO Meta Title */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="FileText" size={14} className="inline mr-1" />
-                Meta Title (SEO)
-              </label>
-              <Input
-                type="text"
-                value={settings?.seo_meta_title}
-                onChange={(e) => setSettings(prev => ({ ...prev, seo_meta_title: e?.target?.value }))}
-                placeholder="GoShuttle Pro - Premium Transportation Service in Metro Manila"
-                maxLength="60"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                Page title for search engines (50-60 characters recommended)
-              </p>
-            </div>
-
-            {/* SEO Meta Description */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="AlignLeft" size={14} className="inline mr-1" />
-                Meta Description (SEO)
-              </label>
-              <textarea
-                value={settings?.seo_meta_description}
-                onChange={(e) => setSettings(prev => ({ ...prev, seo_meta_description: e?.target?.value }))}
-                placeholder="Professional shuttle service in Metro Manila. Reliable corporate transportation with modern fleet, experienced drivers, and 24/7 customer support."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                rows="3"
-                maxLength="160"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                Description for search engine results (150-160 characters recommended)
-              </p>
-            </div>
-
-            {/* SEO Keywords */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="Tag" size={14} className="inline mr-1" />
-                SEO Keywords
-              </label>
-              <Input
-                type="text"
-                value={settings?.seo_keywords}
-                onChange={(e) => setSettings(prev => ({ ...prev, seo_keywords: e?.target?.value }))}
-                placeholder="shuttle service, transportation, corporate travel, Metro Manila, Philippines"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                Comma-separated keywords for search engine optimization
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Social Media & Open Graph Tags */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h3 className="text-lg font-medium text-gray-900 flex items-center">
-                <Icon name="Share2" className="mr-2" size={20} />
-                Social Media Sharing (Open Graph)
-              </h3>
-              <p className="text-sm text-gray-600 mt-1">
-                Configure how your website appears when shared on social media platforms
-              </p>
-            </div>
-          </div>
-          
-          <div className="space-y-6">
-            {/* OG Title */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="Hash" size={14} className="inline mr-1" />
-                Social Media Title
-              </label>
-              <Input
-                type="text"
-                value={settings?.og_title}
-                onChange={(e) => setSettings(prev => ({ ...prev, og_title: e?.target?.value }))}
-                placeholder="GoShuttle Pro - Your Trusted Transportation Partner"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                Title that appears when shared on Facebook, Twitter, LinkedIn (leave empty to use Meta Title)
-              </p>
-            </div>
-
-            {/* OG Description */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="MessageSquare" size={14} className="inline mr-1" />
-                Social Media Description
-              </label>
-              <textarea
-                value={settings?.og_description}
-                onChange={(e) => setSettings(prev => ({ ...prev, og_description: e?.target?.value }))}
-                placeholder="Experience premium transportation service in Metro Manila. Safe, reliable, and professional shuttle services for corporate and individual needs."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                rows="3"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                Description for social media sharing (leave empty to use Meta Description)
-              </p>
-            </div>
-
-            {/* OG Image Upload */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="Camera" size={14} className="inline mr-1" />
-                Social Media Image
-              </label>
-              <ImageUpload
-                bucketName="mainbucket"
-                onUploadSuccess={(result) => {
-                  if (result?.signedUrl) {
-                    setSettings(prev => ({ ...prev, og_image: result?.signedUrl }));
-                    handleSave('og_image', result?.signedUrl, 'general');
-                  }
-                }}
-                onUploadError={(error) => setSectionMessage('general', 'error', '❌ Social image upload failed: ' + error)}
-                currentImageUrl={settings?.og_image}
-                userId={user?.id}
-                folder="social-media"
-                title="Social Media Image"
-                description="Image for Facebook, Twitter, LinkedIn sharing (1200x630px recommended)"
-                maxSizeText="10MB"
-              />
-              <p className="text-xs text-gray-500 mt-2">
-                Optimal size: 1200x630 pixels for best appearance across platforms
-              </p>
-            </div>
-
-            {/* Website URL */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="Globe" size={14} className="inline mr-1" />
-                Website URL
-              </label>
-              <Input
-                type="url"
-                value={settings?.og_url}
-                onChange={(e) => setSettings(prev => ({ ...prev, og_url: e?.target?.value }))}
-                placeholder="https://www.goshuttlepro.com"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                Your website's primary domain (leave empty to auto-detect)
-              </p>
-            </div>
-
-            {/* Preview Section */}
-            <div className="bg-gray-50 border border-gray-200 rounded-lg p-4">
-              <h4 className="text-sm font-medium text-gray-900 mb-3 flex items-center">
-                <Icon name="Eye" size={14} className="mr-1" />
-                Social Media Preview
-              </h4>
-              <div className="border border-gray-300 rounded-lg overflow-hidden bg-white max-w-md">
-                {settings?.og_image && (
-                  <img 
-                    src={settings?.og_image} 
-                    alt="Social media preview" 
-                    className="w-full h-32 object-cover"
+          {section === 'general' && (
+            <>
+              <Card title="Company">
+                <Field label="Company name" htmlFor="company_name" hint="Used in page titles, emails and documents.">
+                  <input
+                    id="company_name"
+                    className={inputClass}
+                    value={form.company_name}
+                    onChange={(e) => set('company_name', e.target.value)}
+                    placeholder="GoShuttle Pro"
                   />
-                )}
-                <div className="p-3">
-                  <h5 className="font-medium text-gray-900 text-sm mb-1">
-                    {settings?.og_title || settings?.seo_meta_title || 'GoShuttle Pro'}
-                  </h5>
-                  <p className="text-xs text-gray-600 mb-2">
-                    {settings?.og_description || settings?.seo_meta_description || 'Professional transportation service'}
-                  </p>
-                  <p className="text-xs text-gray-500">
-                    {settings?.og_url || window.location?.origin}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+                </Field>
+              </Card>
 
-        {/* ========== EMAIL NOTIFICATION SETTINGS ========== */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h3 className="text-lg font-medium text-gray-900 flex items-center">
-                <Icon name="Mail" className="mr-2" size={20} />
-                Email Settings
-              </h3>
-              <p className="text-sm text-gray-600 mt-1">
-                Connect your business mailbox and choose who receives booking notifications
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowEmailTemplateModal(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-700 bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 transition-colors"
-              >
-                <Icon name="FileText" size={13} />
-                Email Templates
-              </button>
-              <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
-                <Icon name="Database" size={12} className="mr-1" />
-                No Redeploy Needed
-              </span>
-            </div>
-          </div>
-
-          {renderSectionMessage('email')}
-
-          <div className="space-y-6">
-            {/* Outgoing mailbox (SMTP) */}
-            <MailboxSettings
-              onSaved={(saved) => setEmailSettings(prev => ({
-                ...prev,
-                sender_name: saved?.from_name || prev.sender_name,
-                sender_email: saved?.from_email || saved?.username || prev.sender_email,
-              }))}
-            />
-
-            {/* Enable/Disable Notifications */}
-            <div className="flex items-center space-x-3 p-4 bg-blue-50 border border-blue-200 rounded-lg">
-              <input
-                type="checkbox"
-                id="booking_notifications_enabled"
-                checked={emailSettings?.booking_notifications_enabled}
-                onChange={(e) => setEmailSettings(prev => ({ ...prev, booking_notifications_enabled: e?.target?.checked }))}
-                className="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-              />
-              <label htmlFor="booking_notifications_enabled" className="text-sm font-medium text-blue-900">
-                <Icon name="Bell" size={14} className="inline mr-1" />
-                Enable automated booking email notifications
-              </label>
-            </div>
-
-            {emailSettings?.booking_notifications_enabled && (
-              <>
-                {/* Admin Email Configuration */}
-                <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                  <h4 className="text-sm font-semibold text-blue-900 mb-3 flex items-center">
-                    <Icon name="UserCheck" size={14} className="mr-1" />
-                    Admin Email Configuration
-                  </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
-                        <Icon name="AtSign" size={14} className="inline mr-1" />
-                        Admin Email Address(es) *
-                      </label>
-                      <Input
-                        type="text"
-                        value={emailSettings?.admin_email}
-                        onChange={(e) => setEmailSettings(prev => ({ ...prev, admin_email: e?.target?.value }))}
-                        placeholder="admin@goshuttle.ph, ops@goshuttle.ph"
-                        required
-                      />
-                      <p className="text-xs text-gray-500 mt-1">Where booking notifications will be sent. Separate multiple emails with commas.</p>
-                    </div>
-                    
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
-                        <Icon name="User" size={14} className="inline mr-1" />
-                        Admin Display Name
-                      </label>
-                      <Input
-                        type="text"
-                        value={emailSettings?.admin_name}
-                        onChange={(e) => setEmailSettings(prev => ({ ...prev, admin_name: e?.target?.value }))}
-                        placeholder="GoShuttle Admin"
-                      />
-                      <p className="text-xs text-gray-500 mt-1">Display name for email recipient</p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Email Subject and Templates */}
-                <div className="bg-gray-50 border border-gray-200 rounded-lg p-4">
-                  <h4 className="text-sm font-medium text-gray-900 mb-3 flex items-center">
-                    <Icon name="FileText" size={14} className="mr-1" />
-                    Email Templates & Subjects
-                  </h4>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">
-                      <Icon name="MessageSquare" size={14} className="inline mr-1" />
-                      Booking Email Subject Template
-                    </label>
-                    <Input
-                      type="text"
-                      value={emailSettings?.booking_subject}
-                      onChange={(e) => setEmailSettings(prev => ({ ...prev, booking_subject: e?.target?.value }))}
-                      placeholder="New Booking Request #{booking_id} - GoShuttle Pro"
+              <Card title="Contact details" description="How customers and partners can reach you.">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <Field label="Phone" htmlFor="contact_phone">
+                    <input
+                      id="contact_phone"
+                      type="tel"
+                      className={inputClass}
+                      value={form.contact.phone}
+                      onChange={(e) => setContact('phone', e.target.value)}
+                      placeholder="+63 2 8888 4567"
                     />
-                    <p className="text-xs text-gray-500 mt-1">Use #{"{booking_id}"}, #{"{customer_name}"}, #{"{route}"} as placeholders</p>
+                  </Field>
+                  <Field label="Support email" htmlFor="contact_email" error={visibleErrors.contact_email}>
+                    <input
+                      id="contact_email"
+                      type="email"
+                      className={inputClass}
+                      value={form.contact.email}
+                      onChange={(e) => setContact('email', e.target.value)}
+                      placeholder="support@goshuttle.ph"
+                    />
+                  </Field>
+                  <Field label="Emergency hotline" htmlFor="contact_emergency">
+                    <input
+                      id="contact_emergency"
+                      className={inputClass}
+                      value={form.contact.emergency}
+                      onChange={(e) => setContact('emergency', e.target.value)}
+                      placeholder="117"
+                    />
+                  </Field>
+                  <Field label="Office address" htmlFor="contact_address">
+                    <input
+                      id="contact_address"
+                      className={inputClass}
+                      value={form.contact.address}
+                      onChange={(e) => setContact('address', e.target.value)}
+                      placeholder="Makati City, Metro Manila"
+                    />
+                  </Field>
+                </div>
+              </Card>
+            </>
+          )}
+
+          {section === 'branding' && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {BRAND_IMAGES.map((img) => (
+                <Card key={img.key} title={img.title} description={img.hint}>
+                  <ImageUpload
+                    bucketName="branding"
+                    folder={img.folder}
+                    maxSize={5 * 1024 * 1024}
+                    acceptedTypes={IMAGE_TYPES}
+                    currentImageUrl={images[img.key] || null}
+                    onUploadSuccess={(result) => saveImage(img.key, result)}
+                    onUploadError={(message) => notify('error', `${img.title} upload failed: ${message}`)}
+                  />
+                </Card>
+              ))}
+            </div>
+          )}
+
+          {section === 'seo' && (
+            <>
+              <Card title="Search engines">
+                <div className="space-y-4">
+                  <Field
+                    label="Page title"
+                    htmlFor="seo_meta_title"
+                    hint="Aim for 50–60 characters. Falls back to the company name."
+                    counter={<CharCount value={form.seo_meta_title} ideal={[50, 60]} max={70} />}
+                  >
+                    <input
+                      id="seo_meta_title"
+                      className={inputClass}
+                      value={form.seo_meta_title}
+                      onChange={(e) => set('seo_meta_title', e.target.value)}
+                      placeholder="GoShuttle Pro – Premium Shuttle Service in Metro Manila"
+                      maxLength={70}
+                    />
+                  </Field>
+                  <Field
+                    label="Meta description"
+                    htmlFor="seo_meta_description"
+                    hint="Aim for 150–160 characters."
+                    counter={<CharCount value={form.seo_meta_description} ideal={[120, 160]} max={160} />}
+                  >
+                    <textarea
+                      id="seo_meta_description"
+                      className={textareaClass}
+                      rows={3}
+                      value={form.seo_meta_description}
+                      onChange={(e) => set('seo_meta_description', e.target.value)}
+                      placeholder="Reliable corporate and airport shuttle service in Metro Manila with a modern fleet and 24/7 support."
+                      maxLength={160}
+                    />
+                  </Field>
+                  <Field label="Keywords" htmlFor="seo_keywords" hint="Comma-separated.">
+                    <input
+                      id="seo_keywords"
+                      className={inputClass}
+                      value={form.seo_keywords}
+                      onChange={(e) => set('seo_keywords', e.target.value)}
+                      placeholder="shuttle service, airport transfer, corporate travel, Metro Manila"
+                    />
+                  </Field>
+
+                  <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
+                    <p className="text-xs font-medium text-gray-500 mb-2">Search result preview</p>
+                    <p className="text-xs text-gray-600 truncate">{hostOf(siteUrl)}</p>
+                    <p className="text-[17px] leading-snug text-[#1a0dab] truncate">{previewTitle}</p>
+                    <p className="text-sm text-gray-600 line-clamp-2">{previewDescription}</p>
                   </div>
                 </div>
+              </Card>
 
-                {/* Notification Types */}
-                <div className="bg-gray-50 border border-gray-200 rounded-lg p-4">
-                  <h4 className="text-sm font-semibold text-gray-900 mb-3 flex items-center">
-                    <Icon name="Bell" size={14} className="mr-1" />
-                    Email Notification Triggers
-                  </h4>
-                  <p className="text-sm text-gray-600 mb-3">Choose which booking events should send email notifications</p>
-                  
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        id="notify_new_booking"
-                        checked={emailSettings?.notify_new_booking}
-                        onChange={(e) => setEmailSettings(prev => ({ ...prev, notify_new_booking: e?.target?.checked }))}
-                        className="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                      />
-                      <label htmlFor="notify_new_booking" className="text-sm text-gray-700">
-                        ✨ New booking submitted
-                      </label>
-                    </div>
-                    
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        id="notify_booking_confirmed"
-                        checked={emailSettings?.notify_booking_confirmed}
-                        onChange={(e) => setEmailSettings(prev => ({ ...prev, notify_booking_confirmed: e?.target?.checked }))}
-                        className="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                      />
-                      <label htmlFor="notify_booking_confirmed" className="text-sm text-gray-700">
-                        ✅ Booking confirmed
-                      </label>
-                    </div>
-                    
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        id="notify_booking_cancelled"
-                        checked={emailSettings?.notify_booking_cancelled}
-                        onChange={(e) => setEmailSettings(prev => ({ ...prev, notify_booking_cancelled: e?.target?.checked }))}
-                        className="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                      />
-                      <label htmlFor="notify_booking_cancelled" className="text-sm text-gray-700">
-                        ❌ Booking cancelled
-                      </label>
-                    </div>
-                    
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        id="notify_payment_received"
-                        checked={emailSettings?.notify_payment_received}
-                        onChange={(e) => setEmailSettings(prev => ({ ...prev, notify_payment_received: e?.target?.checked }))}
-                        className="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                      />
-                      <label htmlFor="notify_payment_received" className="text-sm text-gray-700">
-                        💰 Payment received
-                      </label>
-                    </div>
-                  </div>
-                </div>
-
-                {/* ===== MULTI-ROLE RECIPIENT SETTINGS ===== */}
-                <div className="bg-white border border-gray-200 rounded-lg p-5">
-                  <div className="flex items-center gap-2 mb-1">
-                    <Icon name="Shield" size={16} className="text-blue-600" />
-                    <h4 className="text-sm font-semibold text-gray-900">GoShuttle Staff Email Recipients</h4>
-                    <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">Staff Only</span>
-                  </div>
-                  <p className="text-xs text-gray-500 mb-4">Configure which GoShuttle staff members receive email notifications for bookings and driver/partner sign-ups. Corporate accounts are restricted to booking GoShuttle services only and do not receive admin notifications.</p>
-
-                  {/* Corporate Booking Restriction Notice */}
-                  <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg p-3 mb-4">
-                    <Icon name="Building2" size={15} className="text-amber-600 mt-0.5 flex-shrink-0" />
-                    <div>
-                      <p className="text-xs font-semibold text-amber-800">Corporate Account Policy</p>
-                      <p className="text-xs text-amber-700 mt-0.5">Corporate accounts can only book GoShuttle services for their company. They do not receive admin-level notifications. Booking confirmations are sent directly to the corporate customer's email.</p>
-                    </div>
-                  </div>
-
+              <Card title="Social sharing" description="Shown when a link to the site is shared on Facebook, Messenger, LinkedIn or X.">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div className="space-y-4">
+                    <Field label="Share title" htmlFor="og_title" hint="Leave blank to use the page title.">
+                      <input
+                        id="og_title"
+                        className={inputClass}
+                        value={form.og_title}
+                        onChange={(e) => set('og_title', e.target.value)}
+                        placeholder={form.seo_meta_title || 'GoShuttle Pro'}
+                      />
+                    </Field>
+                    <Field label="Share description" htmlFor="og_description" hint="Leave blank to use the meta description.">
+                      <textarea
+                        id="og_description"
+                        className={textareaClass}
+                        rows={3}
+                        value={form.og_description}
+                        onChange={(e) => set('og_description', e.target.value)}
+                        placeholder={form.seo_meta_description}
+                      />
+                    </Field>
+                    <Field label="Website URL" htmlFor="og_url" error={visibleErrors.og_url} hint="Leave blank to use the current domain.">
+                      <input
+                        id="og_url"
+                        type="url"
+                        className={inputClass}
+                        value={form.og_url}
+                        onChange={(e) => set('og_url', e.target.value)}
+                        placeholder="https://goshuttle.ph"
+                      />
+                    </Field>
+                    <Field label="Share image" hint="1200×630 px works best. Saves as soon as it uploads.">
+                      <ImageUpload
+                        bucketName="branding"
+                        folder="social"
+                        maxSize={5 * 1024 * 1024}
+                        acceptedTypes={IMAGE_TYPES}
+                        currentImageUrl={images.og_image || null}
+                        onUploadSuccess={(result) => saveImage('og_image', result)}
+                        onUploadError={(message) => notify('error', `Share image upload failed: ${message}`)}
+                      />
+                    </Field>
+                  </div>
 
-                    {/* SUPERADMIN */}
-                    <div className="border border-purple-200 rounded-lg overflow-hidden">
-                      <div className="flex items-center justify-between bg-purple-50 px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          <Icon name="ShieldCheck" size={16} className="text-purple-600" />
-                          <span className="text-sm font-semibold text-purple-900">Super Admin</span>
-                          <span className="text-xs text-purple-600 bg-purple-100 px-2 py-0.5 rounded-full">Full Access</span>
-                        </div>
-                        <label className="flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={emailSettings?.superadmin_enabled}
-                            onChange={(e) => setEmailSettings(prev => ({ ...prev, superadmin_enabled: e?.target?.checked }))}
-                            className="h-4 w-4 text-purple-600 border-gray-300 rounded focus:ring-purple-500"
+                  <div>
+                    <p className="text-xs font-medium text-gray-500 mb-2">Link preview</p>
+                    <div className="rounded-lg border border-gray-200 overflow-hidden bg-white">
+                      <div className="aspect-[1200/630] bg-gray-100 flex items-center justify-center">
+                        {images.og_image || images.branding_logo ? (
+                          <img
+                            src={images.og_image || images.branding_logo}
+                            alt=""
+                            className={`w-full h-full ${images.og_image ? 'object-cover' : 'object-contain p-8'}`}
                           />
-                          <span className="text-xs font-medium text-purple-800">{emailSettings?.superadmin_enabled ? 'Enabled' : 'Disabled'}</span>
-                        </label>
+                        ) : (
+                          <Icon name="Image" size={28} className="text-gray-300" />
+                        )}
                       </div>
-                      {emailSettings?.superadmin_enabled && (
-                        <div className="p-4 space-y-3">
-                          <div>
-                            <label className="block text-xs font-medium text-gray-700 mb-1">Super Admin Email Address</label>
+                      <div className="px-3 py-2.5 border-t border-gray-200 bg-gray-50">
+                        <p className="text-[11px] uppercase tracking-wide text-gray-500 truncate">{hostOf(siteUrl)}</p>
+                        <p className="text-sm font-semibold text-gray-900 truncate">{form.og_title || previewTitle}</p>
+                        <p className="text-xs text-gray-600 line-clamp-2">{form.og_description || previewDescription}</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </Card>
+            </>
+          )}
+
+          {section === 'email' && (
+            <>
+              <MailboxSettings onSaved={syncSender} />
+
+              <Card>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                  <div className="h-10 w-10 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center flex-shrink-0">
+                    <Icon name="FileText" size={18} />
+                  </div>
+                  <div className="flex-1">
+                    <p className="text-sm font-semibold text-gray-900">Email templates</p>
+                    <p className="text-sm text-gray-500">Edit the wording and layout of booking confirmations and notifications.</p>
+                  </div>
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('email-templates')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50"
+                    >
+                      Open templates <Icon name="ArrowRight" size={14} />
+                    </button>
+                  )}
+                </div>
+              </Card>
+            </>
+          )}
+
+          {section === 'notifications' && (
+            <>
+              <Card>
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-semibold text-gray-900">Team notification emails</p>
+                    <p className="text-sm text-gray-500">
+                      Email your team about booking activity. Customer confirmations are sent regardless of this setting.
+                    </p>
+                  </div>
+                  <Toggle id="notif_enabled" label="Team notification emails" checked={n.enabled} onChange={(v) => setNotif({ enabled: v })} />
+                </div>
+              </Card>
+
+              <div className={n.enabled ? 'space-y-5' : 'space-y-5 opacity-50 pointer-events-none select-none'} aria-disabled={!n.enabled}>
+                <Card title="Recipients">
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="md:col-span-2">
+                        <Field
+                          label="Admin team"
+                          htmlFor="admin_emails"
+                          error={visibleErrors.admin_emails}
+                          hint="One or more addresses, separated by commas."
+                        >
+                          <input
+                            id="admin_emails"
+                            className={inputClass}
+                            value={n.admin_emails}
+                            onChange={(e) => setNotif({ admin_emails: e.target.value })}
+                            placeholder="admin@goshuttle.ph, ops@goshuttle.ph"
+                          />
+                        </Field>
+                      </div>
+                      <Field label="Greeting name" htmlFor="admin_name" hint="How the email addresses them.">
+                        <input
+                          id="admin_name"
+                          className={inputClass}
+                          value={n.admin_name}
+                          onChange={(e) => setNotif({ admin_name: e.target.value })}
+                          placeholder="GoShuttle Admin"
+                        />
+                      </Field>
+                    </div>
+
+                    <div className="rounded-lg border border-gray-200 p-4">
+                      <div className="flex items-center justify-between gap-4">
+                        <div>
+                          <p className="text-sm font-medium text-gray-900">Super admin</p>
+                          <p className="text-xs text-gray-500">A separate address that can get its own selection of alerts.</p>
+                        </div>
+                        <Toggle
+                          id="superadmin_enabled"
+                          label="Super admin notifications"
+                          checked={n.superadmin_enabled}
+                          onChange={(v) => setNotif({ superadmin_enabled: v })}
+                        />
+                      </div>
+                      {n.superadmin_enabled && (
+                        <div className="mt-3">
+                          <Field label="Super admin email" htmlFor="superadmin_email" error={visibleErrors.superadmin_email}>
                             <input
+                              id="superadmin_email"
                               type="email"
-                              value={emailSettings?.superadmin_email}
-                              onChange={(e) => setEmailSettings(prev => ({ ...prev, superadmin_email: e?.target?.value }))}
-                              placeholder="superadmin@goshuttle.ph"
-                              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                              className={inputClass}
+                              value={n.superadmin_email}
+                              onChange={(e) => setNotif({ superadmin_email: e.target.value })}
+                              placeholder="owner@goshuttle.ph"
                             />
-                          </div>
-                          <div>
-                            <p className="text-xs font-medium text-gray-600 mb-2">Receive notifications for:</p>
-                            <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                              {[
-                                { key: 'superadmin_notify_new_booking', label: '✨ New Booking' },
-                                { key: 'superadmin_notify_confirmed', label: '✅ Booking Confirmed' },
-                                { key: 'superadmin_notify_cancelled', label: '❌ Booking Cancelled' },
-                                { key: 'superadmin_notify_payment', label: '💰 Payment Received' },
-                                { key: 'superadmin_notify_driver_signup', label: '🚗 Driver Sign-up' },
-                              ]?.map(item => (
-                                <label key={item?.key} className="flex items-center gap-1.5 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={emailSettings?.[item?.key]}
-                                    onChange={(e) => setEmailSettings(prev => ({ ...prev, [item?.key]: e?.target?.checked }))}
-                                    className="h-3.5 w-3.5 text-purple-600 border-gray-300 rounded focus:ring-purple-500"
-                                  />
-                                  <span className="text-xs text-gray-700">{item?.label}</span>
-                                </label>
-                              ))}
-                            </div>
-                          </div>
+                          </Field>
                         </div>
                       )}
                     </div>
-
-                    {/* ADMIN */}
-                    <div className="border border-blue-200 rounded-lg overflow-hidden">
-                      <div className="flex items-center justify-between bg-blue-50 px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          <Icon name="UserCog" size={16} className="text-blue-600" />
-                          <span className="text-sm font-semibold text-blue-900">Admin</span>
-                          <span className="text-xs text-blue-600 bg-blue-100 px-2 py-0.5 rounded-full">Uses Admin Email above</span>
-                        </div>
-                        <span className="text-xs font-medium text-blue-700 bg-blue-100 px-2 py-1 rounded-full">Always Active</span>
-                      </div>
-                      <div className="p-4 space-y-3">
-                        <div className="text-xs text-gray-500 bg-blue-50 rounded p-2">
-                          📧 Uses the <strong>Admin Email Address</strong> configured above
-                        </div>
-                        <div>
-                          <p className="text-xs font-medium text-gray-600 mb-2">Receive notifications for:</p>
-                          <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                            {[
-                              { key: 'admin_notify_new_booking', label: '✨ New Booking' },
-                              { key: 'admin_notify_confirmed', label: '✅ Booking Confirmed' },
-                              { key: 'admin_notify_cancelled', label: '❌ Booking Cancelled' },
-                              { key: 'admin_notify_payment', label: '💰 Payment Received' },
-                              { key: 'admin_notify_driver_signup', label: '🚗 Driver Sign-up' },
-                            ]?.map(item => (
-                              <label key={item?.key} className="flex items-center gap-1.5 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={emailSettings?.[item?.key]}
-                                  onChange={(e) => setEmailSettings(prev => ({ ...prev, [item?.key]: e?.target?.checked }))}
-                                  className="h-3.5 w-3.5 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                                />
-                                <span className="text-xs text-gray-700">{item?.label}</span>
-                              </label>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
                   </div>
+                </Card>
 
-                  {/* Save button for email section */}
-                  <div className="flex justify-end mt-5 pt-4 border-t border-gray-200">
-                    <Button
-                      type="button"
-                      onClick={saveEmailSettings}
-                      disabled={saving}
-                      iconName="Save"
-                      iconPosition="left"
-                    >
-                      {saving ? 'Saving...' : 'Save Email Settings'}
-                    </Button>
+                <Card title="Events" description="Choose which events email each recipient.">
+                  <div className="-mx-5 sm:-mx-6 overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-y border-gray-200 bg-gray-50 text-xs font-medium text-gray-500">
+                          <th scope="col" className="text-left font-medium px-5 sm:px-6 py-2.5">Event</th>
+                          <th scope="col" className="font-medium px-4 py-2.5 w-28 text-center">Admin team</th>
+                          <th scope="col" className="font-medium px-5 sm:px-6 py-2.5 w-28 text-center">Super admin</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {EVENTS.map((e) => (
+                          <tr key={e.key}>
+                            <td className="px-5 sm:px-6 py-3">
+                              <p className="font-medium text-gray-900">{e.label}</p>
+                              <p className="text-xs text-gray-500">{e.hint}</p>
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              <input
+                                type="checkbox"
+                                aria-label={`${e.label}: admin team`}
+                                checked={n.admin[e.key]}
+                                onChange={(ev) => setNotif({ admin: { ...n.admin, [e.key]: ev.target.checked } })}
+                                className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-blue-600/40"
+                              />
+                            </td>
+                            <td className="px-5 sm:px-6 py-3 text-center">
+                              <input
+                                type="checkbox"
+                                aria-label={`${e.label}: super admin`}
+                                disabled={!n.superadmin_enabled}
+                                checked={n.superadmin_enabled && n.superadmin[e.key]}
+                                onChange={(ev) => setNotif({ superadmin: { ...n.superadmin, [e.key]: ev.target.checked } })}
+                                className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-blue-600/40 disabled:opacity-30"
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
-                </div>
-              </>
-            )}
-          </div>
+                </Card>
+
+                <Card title="Subject line">
+                  <Field
+                    label="Admin notification subject"
+                    htmlFor="subject_template"
+                    hint="Placeholders: {booking_id}, {customer_name}, {route}"
+                  >
+                    <input
+                      id="subject_template"
+                      className={inputClass}
+                      value={n.subject_template}
+                      onChange={(e) => setNotif({ subject_template: e.target.value })}
+                      placeholder="New Booking Request #{booking_id}"
+                    />
+                  </Field>
+                </Card>
+              </div>
+            </>
+          )}
         </div>
+      </div>
 
-        {/* ========== GENERAL SETTINGS ========== */}
-
-        {/* Email Template Editor Section */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h3 className="text-lg font-medium text-gray-900 flex items-center">
-                <Icon name="FileText" className="mr-2" size={20} />
-                Email Template Editor
-              </h3>
-              <p className="text-sm text-gray-600 mt-1">
-                Edit booking confirmation email templates stored in the database — changes take effect immediately without redeploying the edge function.
-              </p>
-            </div>
-            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
-              <Icon name="Database" size={12} className="mr-1" />
-              No Redeploy Needed
-            </span>
-          </div>
-          <EmailTemplateEditor />
+      {/* Unsaved changes bar */}
+      <div
+        className={`fixed inset-x-0 bottom-0 z-40 flex justify-center px-4 pb-4 pointer-events-none transition-all duration-200 ${
+          dirty ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'
+        }`}
+        aria-hidden={!dirty}
+      >
+        <div className="pointer-events-auto flex items-center gap-3 sm:gap-4 bg-gray-900 text-white rounded-xl shadow-2xl pl-4 pr-2 py-2 max-w-xl w-full">
+          <Icon name="CircleDot" size={16} className="text-amber-400 flex-shrink-0" />
+          <p className="text-sm flex-1">
+            Unsaved changes
+            <span className="hidden sm:inline text-gray-400"> · {changedKeys.length} setting{changedKeys.length === 1 ? '' : 's'}</span>
+          </p>
+          <button
+            type="button"
+            onClick={discard}
+            disabled={saving || !dirty}
+            tabIndex={dirty ? 0 : -1}
+            className="px-3 py-1.5 text-sm font-medium rounded-lg text-gray-300 hover:text-white hover:bg-white/10 disabled:opacity-50"
+          >
+            Discard
+          </button>
+          <button
+            type="button"
+            onClick={save}
+            disabled={saving || !dirty}
+            tabIndex={dirty ? 0 : -1}
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-semibold rounded-lg bg-white text-gray-900 hover:bg-gray-100 disabled:opacity-60"
+          >
+            {saving && <Icon name="Loader2" size={14} className="animate-spin" />}
+            {saving ? 'Saving…' : 'Save changes'}
+          </button>
         </div>
+      </div>
 
-        {/* Branding Section */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <h3 className="text-lg font-medium text-gray-900 mb-4 flex items-center">
-            <Icon name="Palette" className="mr-2" size={20} />
-            Additional Branding & Configuration
-          </h3>
-          
-          {renderSectionMessage('general')}
-          
-          <div className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="Link" size={14} className="inline mr-1" />
-                Legacy Logo URL (Optional)
-              </label>
-              <Input
-                type="url"
-                value={settings?.app_logo_url}
-                onChange={(e) => setSettings(prev => ({ ...prev, app_logo_url: e?.target?.value }))}
-                placeholder="https://example.com/logo.png"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                Fallback URL for legacy systems (use logo upload above instead)
-              </p>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                <Icon name="FileText" size={14} className="inline mr-1" />
-                Legacy SEO Meta Description
-              </label>
-              <textarea
-                value={settings?.app_meta_description}
-                onChange={(e) => setSettings(prev => ({ ...prev, app_meta_description: e?.target?.value }))}
-                placeholder={`{
-  "phone": "+63 2 8888 4567",
-  "email": "support@goshuttlepro.com",
-  "emergency": "117",
-  "address": "Makati City, Metro Manila"
-}`}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent font-mono text-sm"
-                rows="3"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                This description appears in search engine results (150-160 characters recommended)
-              </p>
-            </div>
-          </div>
+      {/* Toast */}
+      {toast && (
+        <div
+          key={toast.id}
+          role="status"
+          className={`fixed top-20 right-4 z-50 max-w-sm flex items-start gap-2 rounded-lg border px-4 py-3 shadow-lg text-sm ${
+            toast.type === 'success' ? 'bg-white border-emerald-200 text-gray-800' : 'bg-white border-red-200 text-gray-800'
+          }`}
+        >
+          <Icon
+            name={toast.type === 'success' ? 'CheckCircle2' : 'AlertCircle'}
+            size={16}
+            className={`mt-0.5 flex-shrink-0 ${toast.type === 'success' ? 'text-emerald-600' : 'text-red-600'}`}
+          />
+          <p className="flex-1">{toast.text}</p>
+          <button type="button" onClick={() => setToast(null)} className="text-gray-400 hover:text-gray-600" aria-label="Dismiss">
+            <Icon name="X" size={14} />
+          </button>
         </div>
-
-        {/* Contact Information */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <h3 className="text-lg font-medium text-gray-900 mb-4 flex items-center">
-            <Icon name="Phone" className="mr-2" size={20} />
-            Company Contact Information
-          </h3>
-          
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">
-              <Icon name="Code" size={14} className="inline mr-1" />
-              Contact Info (JSON format)
-            </label>
-            <textarea
-              value={settings?.app_contact_info}
-              onChange={(e) => setSettings(prev => ({ ...prev, app_contact_info: e?.target?.value }))}
-              placeholder={`{
-  "phone": "+63 2 8888 4567",
-  "email": "support@goshuttlepro.com",
-  "emergency": "117",
-  "address": "Makati City, Metro Manila"
-}`}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent font-mono text-sm"
-              rows="6"
-            />
-            <p className="text-xs text-gray-500 mt-1">
-              Contact information in JSON format (phone, email, emergency numbers, address)
-            </p>
-          </div>
-        </div>
-
-        {/* Fleet Configuration */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <h3 className="text-lg font-medium text-gray-900 mb-4 flex items-center">
-            <Icon name="Car" className="mr-2" size={20} />
-            Fleet Configuration Settings
-          </h3>
-          
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">
-              <Icon name="Users" size={14} className="inline mr-1" />
-              Vehicle Capacity Limits (JSON format)
-            </label>
-            <textarea
-              value={settings?.fleet_capacity_limits}
-              onChange={(e) => setSettings(prev => ({ ...prev, fleet_capacity_limits: e?.target?.value }))}
-              placeholder={`{
-  "van": 8,
-  "shuttle": 15,
-  "executive_car": 4,
-  "corporate_car": 6
-}`}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent font-mono text-sm"
-              rows="6"
-            />
-            <p className="text-xs text-gray-500 mt-1">
-              Maximum passenger capacity for each vehicle type
-            </p>
-          </div>
-        </div>
-
-        {/* ENHANCED: Action Buttons with better feedback */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-lg font-medium text-gray-900">Save Configuration</h3>
-              <p className="text-sm text-gray-600 mt-1">Apply all changes to your GoShuttle Pro application</p>
-            </div>
-            <div className="flex items-center space-x-3">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={loadSettings}
-                iconName="RotateCcw"
-                iconPosition="left"
-                disabled={saving}
-              >
-                Reset All Settings
-              </Button>
-              <Button
-                type="submit"
-                disabled={saving}
-                iconName={saving ? "Loader2" : "Save"}
-                iconPosition="left"
-                className={saving ? "animate-spin" : ""}
-              >
-                {saving ? 'Saving All Settings...' : 'Save All Settings'}
-              </Button>
-            </div>
-          </div>
-        </div>
-      </form>
-      {/* Email Template Preview Modal */}
-      <EmailTemplatePreviewModal
-        isOpen={showEmailTemplateModal}
-        onClose={() => setShowEmailTemplateModal(false)}
-      />
+      )}
     </div>
   );
 };
