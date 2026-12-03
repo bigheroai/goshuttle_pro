@@ -47,13 +47,15 @@ function policyFor(table) {
 
 /** Row filter for an operation, or 'false' when it is not allowed. */
 function accessCondition(ctx, table, op, alias) {
-  if (ctx.isAdmin) return null;
   const policy = policyFor(table);
+  // `always` rules apply to everyone, admins included (e.g. server-only secrets).
+  const always = policy.always?.[op] ? `(${policy.always[op].replaceAll('{t}', alias)})` : null;
+  if (ctx.isAdmin) return always;
   const rules = ctx.uid ? policy : policy.anon || {};
   const cond = rules[op];
   if (!cond) return 'false';
-  if (cond === 'true') return null;
-  return `(${cond.replaceAll('{t}', alias)})`;
+  const base = cond === 'true' ? null : `(${cond.replaceAll('{t}', alias)})`;
+  return [base, always].filter(Boolean).join(' AND ') || null;
 }
 
 function protectedColumns(ctx, table) {

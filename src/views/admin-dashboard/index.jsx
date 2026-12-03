@@ -409,7 +409,7 @@ const AdminDashboard = () => {
       case 'notifications':
         return <NotificationLogs />;
       case 'settings':
-        return <AppSettings />;
+        return <AppSettings onNavigate={setActiveTab} />;
       case 'ai-security':
         return <AISecuritySettings />;
       case 'data-migration':
