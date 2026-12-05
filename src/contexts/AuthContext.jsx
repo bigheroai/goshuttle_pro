@@ -16,13 +16,24 @@ export const AuthProvider = ({ children }) => {
   const [userProfile, setUserProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [profileLoading, setProfileLoading] = useState(false);
+  // True when someone is signed in but their profile could not be loaded, so
+  // pages can offer a retry instead of waiting forever.
+  const [profileError, setProfileError] = useState(false);
 
   // ✅ REQUIRED: Separate async operations object
   const profileOperations = {
     async load(userId) {
       if (!userId) return;
       setProfileLoading(true);
+      setProfileError(false);
       try {
+        // The server route links/creates the profile and refreshes an expired
+        // sign-in token, so try it first.
+        const serverProfile = await supabase?.auth?.reloadProfile?.();
+        if (serverProfile) {
+          setUserProfile(serverProfile);
+          return;
+        }
         const { data, error } = await supabase
           ?.from('user_profiles')
           ?.select(`
@@ -47,9 +58,12 @@ export const AuthProvider = ({ children }) => {
         
         if (!error && data) {
           setUserProfile(data);
+        } else {
+          setProfileError(true);
         }
       } catch (error) {
         console.error('Error loading user profile:', error);
+        setProfileError(true);
       } finally {
         setProfileLoading(false);
       }
@@ -58,6 +72,7 @@ export const AuthProvider = ({ children }) => {
     clear() {
       setUserProfile(null);
       setProfileLoading(false);
+      setProfileError(false);
     }
   };
 
@@ -75,6 +90,7 @@ export const AuthProvider = ({ children }) => {
         if (freshProfile && session?.profile && session.profile.id === session.user.id) {
           setUserProfile(session.profile);
           setProfileLoading(false);
+          setProfileError(false);
         } else {
           profileOperations?.load(session?.user?.id); // Fire-and-forget
         }
@@ -233,6 +249,7 @@ export const AuthProvider = ({ children }) => {
     userProfile,
     loading,
     profileLoading,
+    profileError,
     isAuthenticated: !!user,
     isAdmin: ['admin', 'super_admin', 'superadmin'].includes(userProfile?.role),
     isCorporateManager: userProfile?.role === 'corporate_manager',
