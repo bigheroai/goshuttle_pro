@@ -3,6 +3,8 @@ import { db } from './db';
 import { privilegeSet } from '@/lib/staffPrivileges';
 
 export const ADMIN_ROLES = new Set(['admin', 'super_admin', 'superadmin']);
+/** The highest role: everything an admin can do, plus managing super admins and database backups. */
+export const SUPER_ADMIN_ROLES = new Set(['super_admin', 'superadmin']);
 
 /** Roles a person may pick for themselves at signup. Everything else is granted by an admin. */
 const SELF_SERVICE_ROLES = new Set(['customer', 'driver', 'partner', 'partner_fleet']);
@@ -14,7 +16,7 @@ const SELF_SERVICE_ROLES = new Set(['customer', 'driver', 'partner', 'partner_fl
  * Extra entries can be supplied as BOOTSTRAP_ROLE_EMAILS="a@x.com:admin,b@y.com:staff".
  */
 const BOOTSTRAP_ROLES = {
-  'admin@goshuttlepro.com': 'admin',
+  'admin@goshuttlepro.com': 'super_admin',
   'manager@techcorp.com': 'corporate_manager',
   'customer@email.com': 'customer',
 };
@@ -149,7 +151,11 @@ async function resolveProfile(identityUser) {
           [identityUser.id, email, meta.full_name || meta.name || email.split('@')[0], meta.phone || null, role],
         )
       ).rows[0];
-    } else if (bootstrapRole && profile.role !== bootstrapRole && !ADMIN_ROLES.has(profile.role)) {
+    } else if (
+      bootstrapRole &&
+      profile.role !== bootstrapRole &&
+      (!ADMIN_ROLES.has(profile.role) || (SUPER_ADMIN_ROLES.has(bootstrapRole) && !SUPER_ADMIN_ROLES.has(profile.role)))
+    ) {
       profile = (
         await client.query(
           `UPDATE public.user_profiles SET role = $2::public.user_role, updated_at = now() WHERE id = $1 RETURNING *`,
@@ -215,6 +221,7 @@ export async function getRequestAuth(request) {
     role,
     active,
     isAdmin: active && ADMIN_ROLES.has(role),
+    isSuperAdmin: active && SUPER_ADMIN_ROLES.has(role),
   };
 }
 

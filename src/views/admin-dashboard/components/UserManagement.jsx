@@ -21,10 +21,20 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
   const canDeactivateUsers = can('users', 'deactivate');
   const canAssignRole = can('users', 'assign_role');
   const canDeleteUsers = !isStaffView;
+  const canDeleteUser = (u) => canDeleteUsers && !(!['super_admin', 'superadmin'].includes(userProfile?.role) && ['super_admin', 'superadmin'].includes(u?.role));
   const ADMIN_ROLE_SET = ['admin', 'super_admin', 'superadmin'];
   // Staff never change admin accounts or their own account from here.
-  const isLocked = (u) => isStaffView && (ADMIN_ROLE_SET.includes(u?.role) || u?.id === userProfile?.id);
-  const assignableRoles = ['customer', 'employee', 'staff', 'driver', 'corporate_manager', ...(isStaffView ? [] : ['admin'])];
+  // Admins can't change Super Admin accounts either.
+  const isLocked = (u) =>
+    (isStaffView && (ADMIN_ROLE_SET.includes(u?.role) || u?.id === userProfile?.id)) ||
+    (!isSuperAdmin && ['super_admin', 'superadmin'].includes(u?.role));
+  const isSuperAdmin = ['super_admin', 'superadmin'].includes(userProfile?.role);
+  // Only Super Admins can grant the Super Admin role (also enforced on the server).
+  const assignableRoles = [
+    'customer', 'employee', 'staff', 'driver', 'corporate_manager',
+    ...(isStaffView ? [] : ['admin']),
+    ...(isSuperAdmin ? ['super_admin'] : []),
+  ];
   const [staffRoles, setStaffRoles] = useState([]);
   const [selectedUser, setSelectedUser] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -770,6 +780,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
 
   const getRoleBadge = (role) => {
     const roleConfig = {
+      super_admin: { color: 'bg-rose-100 text-rose-800', label: 'Super Admin' },
+      superadmin: { color: 'bg-rose-100 text-rose-800', label: 'Super Admin' },
       admin: { color: 'bg-purple-100 text-purple-800', label: 'Admin' },
       staff: { color: 'bg-indigo-100 text-indigo-800', label: 'Staff' },
       driver: { color: 'bg-teal-100 text-teal-800', label: 'Driver' },
@@ -1140,7 +1152,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                         {user?.is_suspended ? 'Unsuspend' : 'Suspend'}
                       </Button>
                       )}
-                      {canDeleteUsers && (
+                      {canDeleteUser(user) && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1249,7 +1261,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                 {user?.is_suspended ? 'Unsuspend' : 'Suspend'}
               </Button>
               )}
-              {canDeleteUsers && (
+              {canDeleteUser(user) && (
               <Button
                 variant="outline"
                 size="sm"
@@ -1564,7 +1576,9 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                 {isLocked(selectedUser) && (
                   <div className="border-t pt-4">
                     <p className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg p-3">
-                      Admin accounts and your own account can only be changed by an administrator.
+                      {isStaffView
+                        ? 'Admin accounts and your own account can only be changed by an administrator.'
+                        : 'Super Admin accounts can only be changed by a Super Admin.'}
                     </p>
                   </div>
                 )}
