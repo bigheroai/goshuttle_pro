@@ -6,6 +6,7 @@ import Input from '../../components/ui/Input';
 import Icon from '../../components/AppIcon';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
+import { useDemoLogins } from '../../hooks/useDemoLogins';
 
 const AdminLogin = () => {
   const navigate = useNavigate();
@@ -16,6 +17,7 @@ const AdminLogin = () => {
   });
   const [error, setError] = useState('');
   const router = useRouter();
+  const demoCredentials = useDemoLogins('admin');
 
   // Start downloading the page people land on after sign-in while they type
   // their password, so it is ready the moment the redirect happens.
@@ -172,34 +174,41 @@ const AdminLogin = () => {
               </div>
             </div>
 
-            {/* Admin Demo Credentials */}
+            {/* Admin Demo Credentials (admins can hide or edit them under Settings → Demo logins) */}
+            {demoCredentials.length > 0 && (
             <div className="mt-6 border-t border-gray-700 pt-5">
               <h3 className="text-sm font-medium text-gray-400 mb-3">Demo Credentials</h3>
+              <div className="space-y-2">
+              {demoCredentials.map((credential, index) => (
               <div
+                key={index}
                 className="bg-gray-700/50 border border-gray-600 rounded-lg p-3 cursor-pointer hover:bg-gray-700 transition-colors"
                 onClick={() => {
-                  setFormData({ email: 'admin@goshuttlepro.com', password: 'admin123' });
+                  setFormData({ email: credential.email, password: credential.password });
                   setError('');
                 }}
               >
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm font-medium text-gray-200">Admin</p>
-                    <p className="text-xs text-gray-400">Full system access</p>
+                    <p className="text-sm font-medium text-gray-200">{credential.label}</p>
+                    {credential.description && <p className="text-xs text-gray-400">{credential.description}</p>}
                   </div>
                   <Icon name="Copy" size={16} className="text-gray-500" />
                 </div>
                 <div className="mt-2 space-y-1">
                   <p className="text-xs text-gray-400">
-                    <span className="font-medium text-gray-300">Email:</span> admin@goshuttlepro.com
+                    <span className="font-medium text-gray-300">Email:</span> {credential.email}
                   </p>
                   <p className="text-xs text-gray-400">
-                    <span className="font-medium text-gray-300">Password:</span> admin123
+                    <span className="font-medium text-gray-300">Password:</span> {credential.password}
                   </p>
                 </div>
               </div>
+              ))}
+              </div>
               <p className="text-xs text-gray-600 mt-2">Click to auto-fill credentials</p>
             </div>
+            )}
           </div>
 
           <div className="mt-6 text-center">

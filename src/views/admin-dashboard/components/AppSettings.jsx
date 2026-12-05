@@ -5,6 +5,7 @@ import { supabase } from '../../../lib/supabase';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useAppSettings } from '../../../hooks/useAppSettings';
 import MailboxSettings from './MailboxSettings';
+import DemoLoginSettings from './DemoLoginSettings';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -16,6 +17,7 @@ const SECTIONS = [
   { id: 'seo', label: 'SEO & sharing', icon: 'Search', description: 'How the site appears in search results and when shared on social media.' },
   { id: 'email', label: 'Email delivery', icon: 'Mail', description: 'The mailbox that sends booking confirmations and notifications.' },
   { id: 'notifications', label: 'Notifications', icon: 'Bell', description: 'Which booking events email your team, and who receives them.' },
+  { id: 'demo-logins', label: 'Demo logins', icon: 'KeyRound', description: 'Show or hide the demo quick-login cards on the sign-in pages, and edit their emails and passwords.' },
 ];
 
 const EVENTS = [
@@ -684,6 +686,8 @@ const AppSettings = ({ onNavigate }) => {
               </Card>
             </>
           )}
+
+          {section === 'demo-logins' && <DemoLoginSettings />}
 
           {section === 'email' && (
             <>
