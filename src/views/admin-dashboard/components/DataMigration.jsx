@@ -7,6 +7,14 @@ function authHeaders() {
   return token ? { Authorization: `Bearer ${decodeURIComponent(token)}` } : {};
 }
 
+function friendlyError(err) {
+  const message = String(err?.message || err || '');
+  if (err instanceof TypeError || /networkerror|failed to fetch|load failed/i.test(message)) {
+    return 'The connection to the server was interrupted. Check the import list below; if no new import appears, try again in a moment.';
+  }
+  return message;
+}
+
 /** Admin tool: copy all data and files from the old Supabase project into Netlify. */
 export default function DataMigration() {
   const [runs, setRuns] = useState([]);
@@ -19,8 +27,11 @@ export default function DataMigration() {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.error || `Failed (${res.status})`);
       setRuns(body.runs || []);
+      setError('');
+      return true;
     } catch (err) {
-      setError(err.message);
+      setError(friendlyError(err));
+      return false;
     }
   }, []);
 
@@ -47,7 +58,11 @@ export default function DataMigration() {
       if (!res.ok) throw new Error(body?.error || `Failed (${res.status})`);
       await load();
     } catch (err) {
-      setError(err.message);
+      // If the connection dropped, the import may still have started: refresh
+      // the run list so its progress shows, and only explain if it didn't.
+      const message = friendlyError(err);
+      await load();
+      setError(message);
     } finally {
       setStarting(false);
     }
