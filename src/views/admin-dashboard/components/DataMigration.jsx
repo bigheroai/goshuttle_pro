@@ -103,7 +103,7 @@ export default function DataMigration() {
                     <td className="py-1 font-mono text-xs">{name}</td>
                     <td className="py-1">{t.inserted ?? '—'}</td>
                     <td className="py-1">{t.failed ?? '—'}</td>
-                    <td className="py-1 text-xs text-gray-500">{t.skipped || t.firstError || ''}</td>
+                    <td className="py-1 text-xs text-gray-500">{t.skipped || t.firstError || (t.matched ? `${t.matched} matched to existing records` : '')}</td>
                   </tr>
                 ))}
               </tbody>

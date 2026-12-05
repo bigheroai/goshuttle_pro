@@ -205,7 +205,7 @@ class BookingCancellationService {
     try {
       const { data, error } = await supabase?.from('bookings')?.select(`
           *,
-          vehicle:vehicles(name, type),
+          vehicle:vehicles(name, type:vehicle_type),
           cancelled_by_user:cancelled_by(full_name)
         `)?.eq('user_id', userId)?.eq('status', 'cancelled')?.order('cancelled_at', { ascending: false });
 

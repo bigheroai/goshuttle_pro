@@ -214,7 +214,7 @@ export const POLICIES = {
       'membership_tier', 'tier_updated_at', 'staff_role_id', 'created_by_admin', 'notes', 'kyc_status',
       'ai_flagged', 'ai_flag_label', 'ai_flag_reasons', 'ai_flag_confidence', 'ai_flagged_at',
       'is_trusted', 'trusted_note', 'account_status', 'account_status_note', 'account_status_updated_at',
-      'account_status_updated_by', 'email',
+      'account_status_updated_by', 'email', 'ban_status', 'banned_at', 'suspended_until',
     ],
   },
 

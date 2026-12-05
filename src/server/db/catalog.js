@@ -22,8 +22,8 @@ export async function getCatalog() {
       ORDER BY c.table_name, c.ordinal_position`),
     pool.query(`
       SELECT con.conname AS name, src.relname AS table_name, tgt.relname AS ref_table,
-             array_agg(sa.attname ORDER BY k.ord) AS columns,
-             array_agg(ta.attname ORDER BY k.ord) AS ref_columns
+             array_agg(sa.attname::text ORDER BY k.ord) AS columns,
+             array_agg(ta.attname::text ORDER BY k.ord) AS ref_columns
       FROM pg_constraint con
       JOIN pg_class src ON src.oid = con.conrelid
       JOIN pg_class tgt ON tgt.oid = con.confrelid

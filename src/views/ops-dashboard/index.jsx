@@ -38,7 +38,6 @@ const OpsDashboard = () => {
           pickup_location,
           dropoff_location,
           pickup_date,
-          pickup_time,
           passenger_count,
           total_cost,
           is_guest_booking,

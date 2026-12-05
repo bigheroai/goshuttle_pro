@@ -86,36 +86,38 @@ const AddDriverModal = ({ onClose, onSuccess }) => {
     setError('');
 
     try {
-      // 1. Create auth user
-      const { data: authData, error: authError } = await supabase?.auth?.signUp({
-        email: form?.email?.trim()?.toLowerCase(),
-        password: form?.password,
-        options: {
-          data: {
-            full_name: form?.full_name?.trim(),
-            role: 'driver',
-          },
+      // 1. Create a confirmed sign-in account and driver profile on the server
+      const { data: { session } } = await supabase?.auth?.getSession();
+      const res = await fetch('/api/admin/create-user', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
         },
+        body: JSON.stringify({
+          email: form?.email?.trim()?.toLowerCase(),
+          password: form?.password,
+          full_name: form?.full_name?.trim(),
+          role: 'driver',
+          phone: form?.phone?.trim() || null,
+          notes: form?.notes?.trim() || null,
+        }),
       });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload?.user?.id) throw new Error(payload?.error || 'Failed to create the driver account.');
 
-      if (authError) throw new Error(authError.message);
-      if (!authData?.user?.id) throw new Error('Failed to create auth user.');
+      const userId = payload.user.id;
+      const vehicleDetails = {
+        make: form?.vehicle_make?.trim() || null,
+        model: form?.vehicle_model?.trim() || null,
+        year: form?.vehicle_year ? parseInt(form?.vehicle_year, 10) : null,
+        plate: form?.vehicle_plate?.trim() || null,
+        type: form?.vehicle_type || null,
+        color: form?.vehicle_color?.trim() || null,
+      };
 
-      const userId = authData?.user?.id;
-
-      // 2. Upsert user profile
-      await supabase?.rpc('admin_create_user_profile', {
-        p_user_id: userId,
-        p_email: form?.email?.trim()?.toLowerCase(),
-        p_full_name: form?.full_name?.trim(),
-        p_role: 'driver',
-        p_phone: form?.phone?.trim() || null,
-        p_staff_role_id: null,
-        p_notes: form?.notes?.trim() || null,
-        p_created_by: (await supabase?.auth?.getUser())?.data?.user?.id || null,
-      });
-
-      // 3. Create driver application record
+      // 2. Create the (pre-approved) driver application record
       const { error: appError } = await supabase?.from('driver_applications')?.insert({
         user_id: userId,
         partner_id: form?.partner_id || null,
@@ -124,24 +126,22 @@ const AddDriverModal = ({ onClose, onSuccess }) => {
         phone: form?.phone?.trim(),
         date_of_birth: form?.date_of_birth || null,
         address: form?.address?.trim() || null,
-        emergency_contact_name: form?.emergency_contact_name?.trim() || null,
-        emergency_contact_phone: form?.emergency_contact_phone?.trim() || null,
+        emergency_contact: form?.emergency_contact_name?.trim() || null,
+        emergency_phone: form?.emergency_contact_phone?.trim() || null,
         license_number: form?.license_number?.trim(),
         license_type: form?.license_type,
         license_expiry: form?.license_expiry || null,
-        vehicle_make: form?.vehicle_make?.trim() || null,
-        vehicle_model: form?.vehicle_model?.trim() || null,
-        vehicle_year: form?.vehicle_year ? parseInt(form?.vehicle_year) : null,
-        vehicle_plate: form?.vehicle_plate?.trim() || null,
-        vehicle_type: form?.vehicle_type,
-        vehicle_color: form?.vehicle_color?.trim() || null,
+        vehicle_owned: !!(vehicleDetails.plate || vehicleDetails.make),
+        vehicle_details: vehicleDetails,
+        preferred_fleet_type: form?.vehicle_type || null,
         application_status: 'approved',
         kyc_status: 'pending',
+        approved_at: new Date()?.toISOString(),
         created_at: new Date()?.toISOString(),
         updated_at: new Date()?.toISOString(),
       });
 
-      if (appError) console.warn('Driver application warning:', appError?.message);
+      if (appError) throw new Error(`Driver account created, but the driver record could not be saved: ${appError?.message}`);
 
       onSuccess?.(`Driver "${form?.full_name}" created and approved successfully.`);
       onClose?.();
