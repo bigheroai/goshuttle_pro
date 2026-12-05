@@ -81,8 +81,6 @@ export default function BookingModification({ booking, onComplete, onCancel }) {
           ?.update({
             guest_name: formData?.guestName,
             guest_phone: formData?.guestPhone,
-            contact_name: formData?.guestName,
-            contact_phone: formData?.guestPhone,
             passenger_count: formData?.passengerCount,
             notes: formData?.notes,
             updated_at: new Date()?.toISOString()

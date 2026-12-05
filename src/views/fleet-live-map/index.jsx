@@ -62,17 +62,13 @@ const FleetLiveMap = () => {
           pickup_location,
           dropoff_location,
           pickup_date,
-          pickup_time,
           passenger_count,
           total_cost,
           vehicle_id,
           vehicles (
             id,
             name,
-            make,
-            model,
-            plate_number,
-            color,
+            plate_number:license_plate,
             capacity,
             vehicle_type
           )
@@ -93,7 +89,7 @@ const FleetLiveMap = () => {
           ?.select(`
             id,
             booking_id,
-            status,
+            status:assignment_status,
             driver_profiles (
               id,
               license_number,

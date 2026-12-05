@@ -76,7 +76,7 @@ export const loyaltyService = {
         ?.from('membership_benefits')
         ?.select('*')
         ?.eq('is_active', true)
-        ?.order('tier, benefit_type');
+        ?.order('tier')?.order('benefit_type');
 
       if (error) throw error;
 

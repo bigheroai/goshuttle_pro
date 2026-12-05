@@ -5,8 +5,11 @@
  * `queued` row in data_import_runs and calls this background function with
  * that run id. Re-running is safe: rows that already exist (same id) are kept.
  *
- * Needs SUPABASE_DATABASE_URL (Postgres connection string) for data, and
- * SUPABASE_SERVICE_ROLE_KEY for files.
+ * Data is read either straight from Postgres (when SUPABASE_DATABASE_URL is a
+ * postgres:// connection string) or through Supabase's REST API (when it is the
+ * project's https://<ref>.supabase.co address). The REST route and file copy
+ * both need SUPABASE_SERVICE_ROLE_KEY, which bypasses Supabase's row rules so
+ * every row is copied.
  */
 import pg from 'pg';
 import { getDatabase } from '@netlify/database';
@@ -15,9 +18,14 @@ import { getStore } from '@netlify/blobs';
 const BATCH = 500;
 const SKIP_TABLES = new Set(['identity_links', 'data_import_runs']);
 
+const isPostgresUrl = (value) => /^postgres(ql)?:\/\//i.test(String(value || ''));
+
 function supabaseUrl() {
   const explicit = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
   if (explicit) return explicit.replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(process.env.SUPABASE_DATABASE_URL || '')) {
+    return new URL(process.env.SUPABASE_DATABASE_URL).origin;
+  }
   try {
     const url = new URL(process.env.SUPABASE_DATABASE_URL);
     const direct = url.hostname.match(/^db\.([a-z0-9]+)\.supabase\.co$/);
@@ -38,6 +46,60 @@ function makeUrlRewriter(baseUrl) {
   return (value) => (typeof value === 'string' && value.includes('/storage/v1/object/') ? value.replace(pattern, '/api/storage/object/') : value);
 }
 
+/** Reads Supabase tables directly over a Postgres connection. */
+async function postgresSource(connectionString) {
+  const client = new pg.Client({ connectionString, ssl: { rejectUnauthorized: false }, connectionTimeoutMillis: 15000 });
+  await client.connect();
+  return {
+    kind: 'postgres',
+    async columns(name) {
+      const res = await client.query(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1",
+        [name],
+      );
+      return res.rowCount ? new Set(res.rows.map((r) => r.column_name)) : null;
+    },
+    async rows(name, columns, offset, limit) {
+      const quoted = columns.map((c) => `"${c}"`).join(', ');
+      const res = await client.query(`SELECT ${quoted} FROM public."${name}" ORDER BY "id" LIMIT ${limit} OFFSET ${offset}`);
+      return res.rows;
+    },
+    end: () => client.end(),
+  };
+}
+
+/** Reads Supabase tables through its REST API (PostgREST) with the service role key. */
+async function restSource(baseUrl, serviceKey) {
+  if (!serviceKey) throw new Error('SUPABASE_SERVICE_ROLE_KEY is needed to read Supabase data over its REST API');
+  const headers = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
+  const specRes = await fetch(`${baseUrl}/rest/v1/`, { headers: { ...headers, Accept: 'application/openapi+json' } });
+  if (!specRes.ok) throw new Error(`Could not read the Supabase table list (HTTP ${specRes.status})`);
+  const definitions = (await specRes.json())?.definitions || {};
+  return {
+    kind: 'rest',
+    async columns(name) {
+      const def = definitions[name];
+      return def?.properties ? new Set(Object.keys(def.properties)) : null;
+    },
+    async rows(name, columns, offset, limit) {
+      const select = columns.join(',');
+      const url = `${baseUrl}/rest/v1/${encodeURIComponent(name)}?select=${encodeURIComponent(select)}&order=id.asc&offset=${offset}&limit=${limit}`;
+      const res = await fetch(url, { headers });
+      if (!res.ok) throw new Error(`Could not read ${name} from Supabase (HTTP ${res.status}): ${(await res.text()).slice(0, 200)}`);
+      return res.json();
+    },
+    end: async () => {},
+  };
+}
+
+export async function openSource() {
+  const configured = process.env.SUPABASE_DATABASE_URL;
+  if (isPostgresUrl(configured)) return postgresSource(configured);
+  const baseUrl = supabaseUrl();
+  if (!baseUrl) throw new Error('Set SUPABASE_DATABASE_URL to the Supabase Postgres connection string or project URL');
+  return restSource(baseUrl, process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
 async function targetCatalog(pool) {
   const cols = await pool.query(`
     SELECT table_name, column_name, udt_name, data_type, is_nullable = 'YES' AS nullable
@@ -52,13 +114,14 @@ async function targetCatalog(pool) {
     WHERE con.contype = 'f'`);
   const tables = {};
   for (const c of cols.rows) {
-    tables[c.table_name] ??= { columns: {}, fkColumns: new Set(), requiredRefs: new Set() };
+    tables[c.table_name] ??= { columns: {}, fkColumns: new Set(), fkRefs: {}, requiredRefs: new Set() };
     tables[c.table_name].columns[c.column_name] = c;
   }
   for (const fk of fks.rows) {
     const t = tables[fk.table_name];
     if (!t) continue;
     t.fkColumns.add(fk.column_name);
+    t.fkRefs[fk.column_name] = fk.ref_table;
     if (!t.columns[fk.column_name]?.nullable && fk.ref_table !== fk.table_name) t.requiredRefs.add(fk.ref_table);
   }
   return tables;
@@ -87,18 +150,76 @@ function encode(column, value, rewrite) {
   return rewrite(value);
 }
 
-async function copyTable(source, target, name, meta, rewrite) {
-  const exists = await source.query(
-    "SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1",
-    [name],
-  );
-  if (!exists.rowCount) return { skipped: 'not in Supabase' };
+/*
+ * Rows that already exist in Netlify under a different id but with the same
+ * unique key (e.g. app_settings.setting_key, staff_roles.name) are matched
+ * instead of failing. idMap[table][supabaseId] = netlifyId, and references to
+ * those rows in other tables are pointed at the Netlify id.
+ */
+const idMap = {};
 
-  const sourceCols = new Set(
-    (await source.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1", [name])).rows.map(
-      (r) => r.column_name,
-    ),
+/** Supabase values that a Netlify migration has since renamed. */
+const RENAMES = {
+  // 20261205150000_seed_guard_dispatcher_staff_roles renamed the custom staff
+  // role "admin" (easily confused with real Admin accounts) to "operations_manager".
+  staff_roles: (row) => (row.name === 'admin' ? { ...row, name: 'operations_manager' } : row),
+};
+
+function remap(meta, row, columns) {
+  const out = { ...row };
+  for (const c of columns) {
+    const ref = meta.fkRefs?.[c];
+    if (ref && out[c] != null && idMap[ref]?.[out[c]]) out[c] = idMap[ref][out[c]];
+  }
+  return out;
+}
+
+const uniqueColumnsCache = {};
+async function uniqueColumns(target, indexName) {
+  if (!(indexName in uniqueColumnsCache)) {
+    const res = await target.query(
+      `SELECT a.attname FROM pg_index i
+       JOIN pg_class c ON c.oid = i.indexrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+       WHERE c.relname = $1 AND i.indexprs IS NULL AND i.indpred IS NULL`,
+      [indexName],
+    );
+    uniqueColumnsCache[indexName] = res.rows.map((r) => r.attname);
+  }
+  return uniqueColumnsCache[indexName];
+}
+
+const isEmptyValue = (v) => v == null || v === '' || (typeof v === 'object' && Object.keys(v).length === 0);
+
+/**
+ * Handles a unique-key clash with a row that already exists in Netlify.
+ * Returns true when the Supabase row was matched to it. Settings that exist in
+ * Netlify only as empty placeholders take the Supabase value.
+ */
+async function matchExisting(target, name, row, err) {
+  if (err?.code !== '23505' || !err.constraint || err.constraint.endsWith('_pkey')) return false;
+  const cols = await uniqueColumns(target, err.constraint);
+  if (cols.length === 0 || cols.some((c) => row[c] == null)) return false;
+  const found = await target.query(
+    `SELECT * FROM public."${name}" WHERE ${cols.map((c, i) => `"${c}" = $${i + 1}`).join(' AND ')} LIMIT 1`,
+    cols.map((c) => row[c]),
   );
+  if (!found.rowCount) return false;
+  const existing = found.rows[0];
+  (idMap[name] ??= {})[row.id] = existing.id;
+  if (name === 'app_settings' && isEmptyValue(existing.setting_value) && !isEmptyValue(row.setting_value)) {
+    await target.query('UPDATE public.app_settings SET setting_value = $1::jsonb WHERE id = $2', [
+      JSON.stringify(row.setting_value),
+      existing.id,
+    ]);
+  }
+  return true;
+}
+
+async function copyTable(source, target, name, meta, rewrite) {
+  const sourceCols = await source.columns(name);
+  if (!sourceCols) return { skipped: 'not in Supabase' };
   const columns = Object.keys(meta.columns).filter((c) => sourceCols.has(c));
   if (!columns.includes('id')) return { skipped: 'no id column' };
   // Nullable foreign keys are filled in a second pass so load order never matters.
@@ -106,15 +227,17 @@ async function copyTable(source, target, name, meta, rewrite) {
   const quoted = columns.map((c) => `"${c}"`).join(', ');
 
   let inserted = 0;
+  let matched = 0;
   let failed = 0;
   let firstError = null;
   const deferredRows = [];
 
   for (let offset = 0; ; offset += BATCH) {
-    const { rows } = await source.query(`SELECT ${quoted} FROM public."${name}" ORDER BY "id" LIMIT ${BATCH} OFFSET ${offset}`);
-    if (rows.length === 0) break;
+    const batch = await source.rows(name, columns, offset, BATCH);
+    if (batch.length === 0) break;
 
-    for (const row of rows) {
+    for (const original of batch) {
+      const row = remap(meta, RENAMES[name] ? RENAMES[name](original) : original, columns);
       if (name === 'user_profiles' && row.email) {
         await mergeEarlySignup(target, row).catch((err) => {
           firstError ??= err.message;
@@ -133,13 +256,17 @@ async function copyTable(source, target, name, meta, rewrite) {
         inserted += res.rowCount;
         if (deferred.some((c) => row[c] != null)) deferredRows.push(row);
       } catch (err) {
+        if (await matchExisting(target, name, row, err).catch(() => false)) {
+          matched += 1;
+          continue;
+        }
         failed += 1;
         firstError ??= err.message;
       }
     }
-    if (rows.length < BATCH) break;
+    if (batch.length < BATCH) break;
   }
-  return { inserted, failed, firstError, deferred, deferredRows };
+  return { inserted, matched, failed, firstError, deferred, deferredRows };
 }
 
 /**
@@ -172,10 +299,11 @@ async function applyLinkMoves(target) {
   }
 }
 
-async function fillDeferred(target, name, result) {
+async function fillDeferred(target, name, meta, result) {
   let updated = 0;
   let failed = 0;
-  for (const row of result.deferredRows || []) {
+  for (const raw of result.deferredRows || []) {
+    const row = remap(meta, raw, result.deferred);
     const cols = result.deferred.filter((c) => row[c] != null);
     if (cols.length === 0) continue;
     try {
@@ -273,16 +401,13 @@ export default async (req) => {
 
   const summary = { tables: {} };
   let status = 'completed';
-  const source = new pg.Client({
-    connectionString: process.env.SUPABASE_DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
-    connectionTimeoutMillis: 15000,
-  });
+  let source = null;
   const target = await pool.connect();
 
   try {
     if (!process.env.SUPABASE_DATABASE_URL) throw new Error('SUPABASE_DATABASE_URL is not set');
-    await source.connect();
+    source = await openSource();
+    summary.source = source.kind;
     const baseUrl = supabaseUrl();
     const rewrite = makeUrlRewriter(baseUrl);
     const tables = await targetCatalog(pool);
@@ -295,22 +420,26 @@ export default async (req) => {
     }
     for (const name of order) {
       const r = results[name];
-      const deferredResult = r.deferredRows ? await fillDeferred(target, name, r) : null;
+      const deferredResult = r.deferredRows ? await fillDeferred(target, name, tables[name], r) : null;
       summary.tables[name] = r.skipped
         ? { skipped: r.skipped }
         : {
             inserted: r.inserted,
+            ...(r.matched ? { matched: r.matched } : {}),
             failed: r.failed + (deferredResult?.failed || 0),
             ...(r.firstError ? { firstError: String(r.firstError).slice(0, 300) } : {}),
           };
     }
 
-    await copyFiles(baseUrl, process.env.SUPABASE_SERVICE_ROLE_KEY, summary);
+    // A file-copy problem must not mark the table import as failed.
+    await copyFiles(baseUrl, process.env.SUPABASE_SERVICE_ROLE_KEY, summary).catch((err) => {
+      summary.files = { error: String(err?.message || err).slice(0, 300) };
+    });
   } catch (err) {
     status = 'failed';
     summary.error = String(err?.message || err).slice(0, 500);
   } finally {
-    await source.end().catch(() => {});
+    await source?.end().catch(() => {});
     target.release();
     await pool.query(
       `UPDATE public.data_import_runs SET status = $2, summary = $3::jsonb, finished_at = now() WHERE id::text = $1`,
