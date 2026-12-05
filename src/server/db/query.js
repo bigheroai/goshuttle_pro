@@ -101,7 +101,7 @@ function accessCondition(ctx, table, op, alias, grant = staffGrant(ctx, table, o
   const policy = policyFor(table);
   // `always` rules apply to everyone, admins included (e.g. server-only secrets).
   const always = policy.always?.[op] ? `(${policy.always[op].replaceAll('{t}', alias)})` : null;
-  if (ctx.isAdmin) return always;
+  if (ctx.isAdmin) return [always, superAdminLimit(ctx, table, op, alias)].filter(Boolean).join(' AND ') || null;
   const rules = ctx.uid ? policy : policy.anon || {};
   const cond = rules[op];
   let base;
@@ -115,6 +115,25 @@ function accessCondition(ctx, table, op, alias, grant = staffGrant(ctx, table, o
     base = cond === 'true' ? null : `(${cond.replaceAll('{t}', alias)})`;
   }
   return [base, always].filter(Boolean).join(' AND ') || null;
+}
+
+const SUPER_ADMIN_ROLE_VALUES = ['super_admin', 'superadmin'];
+
+/**
+ * Super Admin sits above Admin: ordinary admins may not change or delete
+ * Super Admin accounts (staff already can't touch any admin account).
+ */
+function superAdminLimit(ctx, table, op, alias) {
+  if (ctx.isSuperAdmin || table !== 'user_profiles' || (op !== 'update' && op !== 'delete')) return null;
+  return `${alias}.role::text NOT IN ('super_admin', 'superadmin')`;
+}
+
+/** Only a Super Admin may give an account the Super Admin role. */
+function guardSuperAdminRole(ctx, table, rows) {
+  if (ctx.isSuperAdmin || table !== 'user_profiles') return;
+  if (rows.some((row) => row && SUPER_ADMIN_ROLE_VALUES.includes(String(row.role ?? '')))) {
+    throw new QueryError('Only a Super Admin can assign the Super Admin role', 403, '42501');
+  }
 }
 
 function protectedColumns(ctx, table) {
@@ -601,6 +620,7 @@ async function runInsert(client, ctx, catalog, spec) {
     if (!rules.insert) throw staffDenied(ctx, table, 'insert into');
   }
   const { rows } = plan;
+  guardSuperAdminRole(ctx, table, rows);
   if (rows.length === 0) return { ids: [] };
   const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
   const params = new Params();
@@ -647,6 +667,7 @@ async function runUpdate(client, ctx, catalog, spec) {
   const table = spec.table;
   const plan = planWrite(ctx, catalog, table, ['update'], [spec.values]);
   const values = plan.rows[0];
+  guardSuperAdminRole(ctx, table, [values]);
   const grant = plan.grants.update || null;
   if (!ctx.isAdmin && !grant && ctx.uid && !policyFor(table).update && ctx.staffPrivileges) {
     throw staffDenied(ctx, table, 'update');

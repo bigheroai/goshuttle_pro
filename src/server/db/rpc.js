@@ -13,6 +13,10 @@ export async function executeRpc(client, ctx, name, args = {}) {
     throw new QueryError('Your role does not allow this action', 403, '42501');
   }
 
+  if (name === 'admin_create_user_profile' && !ctx.isSuperAdmin && ['super_admin', 'superadmin'].includes(String(args?.p_role ?? ''))) {
+    throw new QueryError('Only a Super Admin can assign the Super Admin role', 403, '42501');
+  }
+
   const selfArg = RPC_SELF_ARGS[name];
   if (selfArg && !ctx.isAdmin && args?.[selfArg] != null && args[selfArg] !== ctx.uid) {
     throw new QueryError(`${selfArg} must be your own user id`, 403, '42501');

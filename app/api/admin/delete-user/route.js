@@ -16,6 +16,10 @@ export async function POST(request) {
   if (userId === auth.uid) return json({ success: false, error: 'You cannot delete your own account' }, 400);
 
   const { pool } = db();
+  const target = await pool.query('SELECT role FROM public.user_profiles WHERE id = $1', [userId]);
+  if (['super_admin', 'superadmin'].includes(String(target.rows[0]?.role || '')) && !auth.isSuperAdmin) {
+    return json({ success: false, error: 'Only a Super Admin can delete a Super Admin account' }, 403);
+  }
   const links = await pool.query('SELECT identity_id FROM public.identity_links WHERE profile_id = $1', [userId]);
   try {
     await pool.query('DELETE FROM public.user_profiles WHERE id = $1', [userId]);

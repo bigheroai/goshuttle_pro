@@ -252,6 +252,7 @@ export const AuthProvider = ({ children }) => {
     profileError,
     isAuthenticated: !!user,
     isAdmin: ['admin', 'super_admin', 'superadmin'].includes(userProfile?.role),
+    isSuperAdmin: ['super_admin', 'superadmin'].includes(userProfile?.role),
     isCorporateManager: userProfile?.role === 'corporate_manager',
     signIn,
     signUp,

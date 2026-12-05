@@ -10,7 +10,7 @@ import UserManagement from './components/UserManagement';
 import BookingManagement from './components/BookingManagement';
 import CorporateManagement from './components/CorporateManagement';
 import { supabase } from '../../lib/supabase';
-import { Users, Settings, Building2, Car, Calendar, TrendingUp, Handshake, History, Bell, Activity, Route, Menu, X, BookOpen, DollarSign, MapPin, CreditCard, BarChart2, ShieldAlert, UserCheck, Shield, Mail, FileText, Wallet, Receipt } from 'lucide-react';
+import { Users, Settings, Building2, Car, Calendar, TrendingUp, Handshake, History, Bell, Activity, Route, Menu, X, BookOpen, DollarSign, MapPin, CreditCard, BarChart2, ShieldAlert, UserCheck, Shield, Mail, FileText, Wallet, Receipt, Database as DatabaseBackupIcon } from 'lucide-react';
 import PartnerManagement from './components/PartnerManagement';
 import AuditTrail from './components/AuditTrail';
 import NotificationLogs from './components/NotificationLogs';
@@ -33,9 +33,10 @@ import CustomerManagement from './components/CustomerManagement';
 import AISecuritySettings from './components/AISecuritySettings';
 import PendingUserReview from './components/PendingUserReview';
 import DataMigration from './components/DataMigration';
+import DatabaseBackup from './components/DatabaseBackup';
 
 const AdminDashboard = () => {
-  const { user, userProfile, isAdmin, loading, profileLoading, profileError, refreshUserProfile, signOut } = useAuth();
+  const { user, userProfile, isAdmin, isSuperAdmin, loading, profileLoading, profileError, refreshUserProfile, signOut } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [stats, setStats] = useState({
@@ -174,7 +175,8 @@ const AdminDashboard = () => {
     { id: 'audit', label: 'Audit Trail', icon: History },
     { id: 'notifications', label: 'Notification Logs', icon: Bell },
     { id: 'settings', label: 'Settings', icon: Settings },
-    { id: 'data-migration', label: 'Supabase Import', icon: Activity }
+    { id: 'data-migration', label: 'Supabase Import', icon: Activity },
+    ...(isSuperAdmin ? [{ id: 'db-backup', label: 'Backup & Restore', icon: DatabaseBackupIcon }] : [])
   ];
 
   if (!loading && userProfile && !isAdmin) {
@@ -453,6 +455,8 @@ const AdminDashboard = () => {
         return <AISecuritySettings />;
       case 'data-migration':
         return <DataMigration />;
+      case 'db-backup':
+        return isSuperAdmin ? <DatabaseBackup /> : null;
       default:
         return (
           <div className="text-center py-12">
