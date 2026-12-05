@@ -44,31 +44,68 @@ export function bearerToken(request) {
   return match ? match[1] : readCookie(request, 'nf_jwt');
 }
 
-function identityEndpoint() {
-  const base = process.env.URL || globalThis.Netlify?.context?.url;
-  return base ? new URL('/.netlify/identity', base).href : null;
+/**
+ * Identity endpoints to verify tokens against, most direct first. Every
+ * address of the site shares one Identity instance. The deploy's own
+ * *.netlify.app address is tried first because the custom domain sits behind
+ * an extra proxy (Cloudflare) that can reject server-to-server requests, which
+ * made every signed-in request fail and sent people back to the login page.
+ */
+function identityEndpoints(request) {
+  const bases = [process.env.DEPLOY_URL, process.env.DEPLOY_PRIME_URL];
+  try {
+    bases.push(new URL(request.url).origin);
+  } catch {
+    /* no usable request URL */
+  }
+  bases.push(globalThis.Netlify?.context?.url, process.env.URL);
+  const seen = new Set();
+  for (const base of bases) {
+    if (!base) continue;
+    try {
+      const url = new URL(base);
+      if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') continue;
+      seen.add(new URL('/.netlify/identity', url.origin).href);
+    } catch {
+      /* ignore malformed values */
+    }
+  }
+  return [...seen];
 }
 
 const tokenCache = new Map();
 const TOKEN_CACHE_MS = 30 * 1000;
 
 /** Verifies an Identity access token by asking the site's Identity service who it belongs to. */
-async function verifyToken(token) {
+async function verifyToken(token, request) {
   const hit = tokenCache.get(token);
   if (hit && hit.expires > Date.now()) return hit.user;
-  const endpoint = identityEndpoint();
-  if (!endpoint) return null;
-  try {
-    const res = await fetch(`${endpoint}/user`, { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) return null;
-    const user = await res.json();
+  for (const endpoint of identityEndpoints(request)) {
+    let res;
+    try {
+      res = await fetch(`${endpoint}/user`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch (error) {
+      console.warn(`Identity check via ${endpoint} failed:`, error?.message || error);
+      continue;
+    }
+    // A JSON 401/403 is Identity's own verdict on the token: stop there.
+    const isJson = /json/i.test(res.headers.get('content-type') || '');
+    if ((res.status === 401 || res.status === 403) && isJson) return null;
+    if (!res.ok || !isJson) {
+      console.warn(`Identity check via ${endpoint} returned ${res.status}; trying the next address.`);
+      continue;
+    }
+    const user = await res.json().catch(() => null);
     if (!user?.id || !user?.email || !user?.confirmed_at) return null;
     if (tokenCache.size > 500) tokenCache.clear();
     tokenCache.set(token, { user, expires: Date.now() + TOKEN_CACHE_MS });
     return user;
-  } catch {
-    return null;
   }
+  return null;
 }
 
 /**
@@ -159,7 +196,7 @@ export function canStaff(auth, ...privileges) {
 export async function getRequestAuth(request) {
   const token = bearerToken(request);
   if (!token) return null;
-  const identityUser = await verifyToken(token);
+  const identityUser = await verifyToken(token, request);
   if (!identityUser) return null;
   const profile = await resolveProfile(identityUser);
   if (!profile) return null;
