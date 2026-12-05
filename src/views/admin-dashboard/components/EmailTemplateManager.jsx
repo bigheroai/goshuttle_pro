@@ -49,6 +49,9 @@ const TEMPLATE_CATEGORIES = [
   }
 ];
 
+// Templates the app never sends because Netlify Identity sends that email itself.
+const IDENTITY_MANAGED_KEYS = ['account_password_reset'];
+
 const COLOR_MAP = {
   blue: { bg: 'bg-blue-50', border: 'border-blue-200', icon: 'text-blue-600', badge: 'bg-blue-100 text-blue-700', header: 'bg-blue-600' },
   amber: { bg: 'bg-amber-50', border: 'border-amber-200', icon: 'text-amber-600', badge: 'bg-amber-100 text-amber-700', header: 'bg-amber-500' },
@@ -241,6 +244,11 @@ const EmailTemplateManager = () => {
                             {template?.template_name || key}
                           </p>
                           <p className="text-xs text-gray-400 font-mono truncate">{key}</p>
+                          {IDENTITY_MANAGED_KEYS.includes(key) && (
+                            <p className="text-xs text-amber-600 mt-0.5">
+                              Not used: password reset emails are sent by Netlify Identity. Edit them in the Netlify project's Identity email templates.
+                            </p>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2 flex-shrink-0">

@@ -319,10 +319,51 @@ function friendlyAuthError(error) {
       if (/confirm/i.test(msg)) return makeError('Email not confirmed', { status: error.status });
       return makeError('Invalid login credentials', { status: error.status });
     }
+    if (error.status === 429 || /rate limit|too many|only request this (once|after)/i.test(msg)) {
+      return makeError('Too many attempts. Please wait a few minutes and try again.', { status: 429 });
+    }
     if (/already registered|already exists/i.test(msg)) return makeError('User already registered', { status: error.status });
     return makeError(msg || 'Authentication failed', { status: error.status });
   }
   return makeError(error?.message || 'Authentication failed');
+}
+
+// ---------------------------------------------------------------------------
+// Password recovery state
+// ---------------------------------------------------------------------------
+// The emailed reset link signs the person in and lands on the reset page. We
+// remember that in sessionStorage (scoped to this tab) so the page knows to ask
+// for a new password, wherever the link originally pointed.
+const RECOVERY_KEY = 'gs_password_recovery';
+let authCallbackPromise = null;
+
+function setRecoveryState(value) {
+  if (!isBrowser) return;
+  try {
+    if (value) sessionStorage.setItem(RECOVERY_KEY, value);
+    else sessionStorage.removeItem(RECOVERY_KEY);
+  } catch {
+    /* storage unavailable (private mode) */
+  }
+}
+
+/** Resolves once any sign-in/recovery link in the URL has been processed. */
+export function waitForAuthCallback() {
+  return authCallbackPromise || Promise.resolve(null);
+}
+
+/** 'active' after a valid reset link, 'expired' after a bad one, otherwise null. */
+export function getRecoveryState() {
+  if (!isBrowser) return null;
+  try {
+    return sessionStorage.getItem(RECOVERY_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function clearRecoveryState() {
+  setRecoveryState(null);
 }
 
 const listeners = new Set();
@@ -348,6 +389,7 @@ if (isBrowser) {
     const name = map[event];
     if (!name) return;
     if (name === 'SIGNED_OUT') {
+      setRecoveryState(null);
       profileCache = { token: null, value: null };
       profileRequest = { token: null, promise: null };
       emit(name, null);
@@ -357,14 +399,26 @@ if (isBrowser) {
   });
 
   // Process confirmation / recovery / invite links (#confirmation_token=... etc.)
-  if (/(confirmation|recovery|invite|email_change)_token=|access_token=/.test(window.location.hash)) {
-    handleAuthCallback()
+  const hash = window.location.hash;
+  if (/(confirmation|recovery|invite|email_change)_token=|access_token=/.test(hash)) {
+    const isRecoveryLink = /recovery_token=/.test(hash);
+    const onResetPage = () => window.location.pathname.startsWith('/auth/reset-password');
+    authCallbackPromise = handleAuthCallback()
       .then((result) => {
-        if (result?.type === 'recovery' && !window.location.pathname.startsWith('/auth/reset-password')) {
-          window.location.replace('/auth/reset-password?recovery=1');
+        if (result?.type === 'recovery') {
+          setRecoveryState('active');
+          if (!onResetPage()) window.location.replace('/auth/reset-password');
         }
+        return result;
       })
-      .catch((err) => console.error('Could not complete the sign-in link:', err?.message || err));
+      .catch((err) => {
+        console.error('Could not complete the sign-in link:', err?.message || err);
+        if (isRecoveryLink) {
+          setRecoveryState('expired');
+          if (!onResetPage()) window.location.replace('/auth/reset-password');
+        }
+        return null;
+      });
   }
 }
 
@@ -443,7 +497,11 @@ const auth = {
       await requestPasswordRecovery(String(email || '').trim());
       return { data: {}, error: null };
     } catch (err) {
-      return { data: null, error: friendlyAuthError(err) };
+      const friendly = friendlyAuthError(err);
+      if (friendly.status === 429) {
+        friendly.message = 'A reset email was sent recently. Please check your inbox (and spam folder), or try again in 15 minutes.';
+      }
+      return { data: null, error: friendly };
     }
   },
   onAuthStateChange(callback) {
