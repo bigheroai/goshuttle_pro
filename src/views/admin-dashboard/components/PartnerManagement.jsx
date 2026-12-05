@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Search, Edit3, Trash2, Building2, Phone, Mail } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
+import { useCan } from '../../../contexts/StaffPrivilegesContext';
 import { 
   createPartner, 
   getAllPartners, 
@@ -14,6 +15,10 @@ import ImageUpload from '../../../components/ImageUpload';
 
 const PartnerManagement = () => {
   const { user } = useAuth();
+  const can = useCan();
+  const canAddPartner = can('partners', 'add');
+  const canEditPartner = can('partners', 'edit');
+  const canDeletePartner = can('partners', 'deactivate');
   const [partners, setPartners] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -235,6 +240,7 @@ const PartnerManagement = () => {
           <h2 className="text-2xl font-bold text-gray-900">Partner Management</h2>
           <p className="text-gray-600">Manage transport and logistics partners</p>
         </div>
+        {canAddPartner && (
         <button
           onClick={() => setShowCreateModal(true)}
           className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 flex items-center gap-2"
@@ -242,6 +248,7 @@ const PartnerManagement = () => {
           <Plus className="w-4 h-4" />
           Add Partner
         </button>
+        )}
       </div>
       {/* Filters */}
       <div className="bg-white p-4 rounded-lg shadow-sm border">
@@ -377,18 +384,24 @@ const PartnerManagement = () => {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
                       <div className="flex items-center gap-2">
+                        {canEditPartner && (
                         <button
                           onClick={() => openEditModal(partner)}
                           className="text-blue-600 hover:text-blue-900"
+                          aria-label="Edit partner"
                         >
                           <Edit3 className="w-4 h-4" />
                         </button>
+                        )}
+                        {canDeletePartner && (
                         <button
                           onClick={() => handleDeletePartner(partner?.id)}
                           className="text-red-600 hover:text-red-900"
+                          aria-label="Delete partner"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
+                        )}
                       </div>
                     </td>
                   </tr>

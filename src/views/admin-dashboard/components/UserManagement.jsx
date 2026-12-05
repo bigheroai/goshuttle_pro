@@ -6,10 +6,26 @@ import AddUserModal from './AddUserModal';
 import AddDriverModal from './AddDriverModal';
 import { logAdminAction, AUDIT_ACTIONS } from '../../../utils/adminAuditLogger';
 import { useAuth } from '../../../contexts/AuthContext';
+import { useCan, useIsStaffView } from '../../../contexts/StaffPrivilegesContext';
 import { detectFakeUser } from '../../../services/fakeUserDetectionService';
 
 const UserManagement = ({ users: propUsers, onUpdate }) => {
   const { userProfile } = useAuth();
+  // Admins can do everything; staff get what their role allows (also enforced on the server).
+  const can = useCan();
+  const isStaffView = useIsStaffView();
+  const canEditUsers = can('users', 'edit');
+  const canAddUsers = can('users', 'add');
+  // The Add Driver form uses an admin-only database function, so it stays admin-only.
+  const canAddDrivers = !isStaffView;
+  const canDeactivateUsers = can('users', 'deactivate');
+  const canAssignRole = can('users', 'assign_role');
+  const canDeleteUsers = !isStaffView;
+  const ADMIN_ROLE_SET = ['admin', 'super_admin', 'superadmin'];
+  // Staff never change admin accounts or their own account from here.
+  const isLocked = (u) => isStaffView && (ADMIN_ROLE_SET.includes(u?.role) || u?.id === userProfile?.id);
+  const assignableRoles = ['customer', 'employee', 'staff', 'driver', 'corporate_manager', ...(isStaffView ? [] : ['admin'])];
+  const [staffRoles, setStaffRoles] = useState([]);
   const [selectedUser, setSelectedUser] = useState(null);
   const [loading, setLoading] = useState(false);
   const [fetchLoading, setFetchLoading] = useState(false);
@@ -45,7 +61,55 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
   useEffect(() => {
     loadCompanies();
     loadUsers();
+    loadStaffRoles();
   }, []);
+
+  const loadStaffRoles = async () => {
+    const { data } = await supabase?.from('staff_roles')?.select('id, name, description')?.order('name');
+    setStaffRoles(data || []);
+  };
+
+  const staffRoleName = (id) => staffRoles?.find(r => r?.id === id)?.name?.replace(/_/g, ' ');
+
+  const handleStaffRoleUpdate = async (userId, staffRoleId) => {
+    try {
+      setLoading(true);
+      const targetUser = users?.find(u => u?.id === userId) || selectedUser;
+      const { error } = await supabase
+        ?.from('user_profiles')
+        ?.update({ staff_role_id: staffRoleId || null, updated_at: new Date()?.toISOString() })
+        ?.eq('id', userId);
+      if (error) {
+        alert('Error assigning staff role: ' + error?.message);
+        return;
+      }
+      const roleName = staffRoleName(staffRoleId) || 'none';
+      await logAdminAction({
+        actionType: AUDIT_ACTIONS?.STAFF_ROLE_ASSIGNED,
+        actorId: userProfile?.id,
+        actorName: userProfile?.full_name,
+        actorRole: userProfile?.role,
+        targetId: userId,
+        targetType: 'user',
+        targetName: targetUser?.full_name || targetUser?.email,
+        description: staffRoleId
+          ? `Assigned staff role "${roleName}" to ${targetUser?.full_name || targetUser?.email}`
+          : `Removed staff role from ${targetUser?.full_name || targetUser?.email}`,
+        metadata: {
+          old_staff_role_id: targetUser?.staff_role_id || null,
+          new_staff_role_id: staffRoleId || null,
+          staff_role_name: staffRoleId ? roleName : null,
+          user_email: targetUser?.email,
+        },
+      });
+      setSelectedUser(prev => (prev?.id === userId ? { ...prev, staff_role_id: staffRoleId || null } : prev));
+      handleSuccess(staffRoleId ? `Staff role set to "${roleName}".` : 'Staff role removed.');
+      loadUsers();
+      onUpdate?.();
+    } finally {
+      setLoading(false);
+    }
+  };
 
   // Sync with prop updates from parent
   useEffect(() => {
@@ -104,6 +168,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
         ?.from('user_profiles')
         ?.update({ 
           role: newRole,
+          ...(newRole !== 'staff' && targetUser?.staff_role_id ? { staff_role_id: null } : {}),
           updated_at: new Date()?.toISOString()
         })
         ?.eq('id', userId);
@@ -125,7 +190,12 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
         metadata: { old_role: oldRole, new_role: newRole, user_email: targetUser?.email },
       });
 
-      alert('User role updated successfully');
+      setSelectedUser(prev => (prev?.id === userId
+        ? { ...prev, role: newRole, staff_role_id: newRole === 'staff' ? prev?.staff_role_id : null }
+        : prev));
+      handleSuccess(newRole === 'staff'
+        ? 'Role changed to Staff. Now choose a staff role (e.g. Guard or Dispatcher) below.'
+        : 'User role updated successfully.');
       loadUsers();
       onUpdate?.();
     } catch (error) {
@@ -646,6 +716,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
         } else if (batchAction?.type === 'role') {
           await supabase?.from('user_profiles')?.update({
             role: batchRoleValue,
+            ...(batchRoleValue !== 'staff' ? { staff_role_id: null } : {}),
             updated_at: new Date()?.toISOString(),
           })?.eq('id', userId);
           await logAdminAction({
@@ -791,6 +862,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
           <span className="text-xs sm:text-sm text-gray-500 mr-1">
             {filteredUsers?.length || 0} users
           </span>
+          {canEditUsers && (
           <Button
             size="sm"
             onClick={handleAiScanAll}
@@ -809,6 +881,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
               </>
             )}
           </Button>
+          )}
+          {canAddDrivers && (
           <Button
             size="sm"
             onClick={() => setShowAddDriver(true)}
@@ -817,6 +891,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
             <Icon name="Car" size={14} className="mr-1.5" />
             Add Driver
           </Button>
+          )}
+          {canAddUsers && (
           <Button
             size="sm"
             onClick={() => setShowAddUser(true)}
@@ -825,6 +901,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
             <Icon name="UserPlus" size={14} className="mr-1.5" />
             Add User
           </Button>
+          )}
         </div>
       </div>
       {successMsg && (
@@ -886,6 +963,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
           </div>
           <div className="flex items-center gap-2 flex-wrap sm:ml-auto">
             <span className="text-xs text-blue-600 font-medium">Batch:</span>
+            {canDeactivateUsers && (
             <button
               onClick={() => setBatchAction({ type: 'suspend' })}
               className="px-3 py-1.5 rounded-lg text-xs font-medium bg-yellow-100 text-yellow-800 border border-yellow-300 hover:bg-yellow-200 transition-colors"
@@ -893,6 +971,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
               <Icon name="PauseCircle" size={12} className="inline mr-1" />
               Suspend
             </button>
+            )}
+            {canDeactivateUsers && (
             <button
               onClick={() => setBatchAction({ type: 'unsuspend' })}
               className="px-3 py-1.5 rounded-lg text-xs font-medium bg-green-100 text-green-800 border border-green-300 hover:bg-green-200 transition-colors"
@@ -900,6 +980,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
               <Icon name="PlayCircle" size={12} className="inline mr-1" />
               Unsuspend
             </button>
+            )}
+            {canAssignRole && (
             <button
               onClick={() => setBatchAction({ type: 'role' })}
               className="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-100 text-indigo-800 border border-indigo-300 hover:bg-indigo-200 transition-colors"
@@ -907,6 +989,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
               <Icon name="UserCog" size={12} className="inline mr-1" />
               Change Role
             </button>
+            )}
+            {canDeleteUsers && (
             <button
               onClick={() => setBatchAction({ type: 'delete' })}
               className="px-3 py-1.5 rounded-lg text-xs font-medium bg-red-100 text-red-800 border border-red-300 hover:bg-red-200 transition-colors"
@@ -914,6 +998,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
               <Icon name="Trash2" size={12} className="inline mr-1" />
               Delete
             </button>
+            )}
           </div>
         </div>
       )}
@@ -991,6 +1076,11 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap">
                     {getRoleBadge(user?.role)}
+                    {user?.role === 'staff' && (
+                      <p className="text-xs text-indigo-600 mt-1 capitalize">
+                        {staffRoleName(user?.staff_role_id) || 'No staff role'}
+                      </p>
+                    )}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
                     {user?.companies?.name || 'Individual'}
@@ -1003,6 +1093,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                       {getAiFlagBadge(user) || (
                         <span className="text-xs text-gray-400">—</span>
                       )}
+                      {canEditUsers && !isLocked(user) && (
                       <button
                         onClick={() => handleAiScanSingle(user)}
                         title="Re-scan this user"
@@ -1010,6 +1101,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                       >
                         <Icon name="ScanLine" size={13} />
                       </button>
+                      )}
                     </div>
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
@@ -1025,6 +1117,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                       >
                         Edit
                       </Button>
+                      {canDeactivateUsers && !isLocked(user) && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1034,6 +1127,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                       >
                         {user?.is_active ? 'Deactivate' : 'Activate'}
                       </Button>
+                      )}
+                      {canDeactivateUsers && !isLocked(user) && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1044,6 +1139,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                         <Icon name={user?.is_suspended ? 'PlayCircle' : 'PauseCircle'} size={14} className="mr-1" />
                         {user?.is_suspended ? 'Unsuspend' : 'Suspend'}
                       </Button>
+                      )}
+                      {canDeleteUsers && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1054,6 +1151,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                         <Icon name="Trash2" size={14} className="mr-1" />
                         Delete
                       </Button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -1089,6 +1187,9 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
               <div>
                 <p className="text-xs font-medium text-gray-500">Role</p>
                 <div className="mt-1">{getRoleBadge(user?.role)}</div>
+                {user?.role === 'staff' && (
+                  <p className="text-xs text-indigo-600 mt-1 capitalize">{staffRoleName(user?.staff_role_id) || 'No staff role'}</p>
+                )}
               </div>
               <div>
                 <p className="text-xs font-medium text-gray-500">Company</p>
@@ -1098,6 +1199,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                 <p className="text-xs font-medium text-gray-500">AI Flag</p>
                 <div className="mt-1 flex items-center gap-1">
                   {getAiFlagBadge(user) || <span className="text-xs text-gray-400">Clean</span>}
+                  {canEditUsers && !isLocked(user) && (
                   <button
                     onClick={() => handleAiScanSingle(user)}
                     title="Re-scan"
@@ -1105,6 +1207,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                   >
                     <Icon name="ScanLine" size={12} />
                   </button>
+                  )}
                 </div>
               </div>
               <div>
@@ -1123,6 +1226,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                 <Icon name="Edit" size={14} className="mr-1" />
                 Edit
               </Button>
+              {canDeactivateUsers && !isLocked(user) && (
               <Button
                 variant="outline"
                 size="sm"
@@ -1132,6 +1236,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
               >
                 {user?.is_active ? 'Deactivate' : 'Activate'}
               </Button>
+              )}
+              {canDeactivateUsers && !isLocked(user) && (
               <Button
                 variant="outline"
                 size="sm"
@@ -1142,6 +1248,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                 <Icon name={user?.is_suspended ? 'PlayCircle' : 'PauseCircle'} size={14} className="mr-1" />
                 {user?.is_suspended ? 'Unsuspend' : 'Suspend'}
               </Button>
+              )}
+              {canDeleteUsers && (
               <Button
                 variant="outline"
                 size="sm"
@@ -1152,6 +1260,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                 <Icon name="Trash2" size={14} className="mr-1" />
                 Delete
               </Button>
+              )}
             </div>
           </div>
         ))}
@@ -1286,7 +1395,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                   onChange={e => setBatchRoleValue(e?.target?.value)}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
-                  {['customer', 'employee', 'staff', 'driver', 'corporate_manager', 'admin']?.map(r => (
+                  {assignableRoles?.map(r => (
                     <option key={r} value={r}>{r?.replace(/_/g, ' ')?.replace(/\b\w/g, c => c?.toUpperCase())}</option>
                   ))}
                 </select>
@@ -1452,7 +1561,16 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                   )}
                 </div>
 
+                {isLocked(selectedUser) && (
+                  <div className="border-t pt-4">
+                    <p className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg p-3">
+                      Admin accounts and your own account can only be changed by an administrator.
+                    </p>
+                  </div>
+                )}
+
                 {/* Edit Name & Username */}
+                {canEditUsers && !isLocked(selectedUser) && (
                 <div className="border-t pt-4">
                   <label className="block text-xs sm:text-sm font-medium text-gray-700 mb-3 flex items-center gap-1">
                     <Icon name="PenLine" size={14} className="text-orange-500" />
@@ -1492,13 +1610,15 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                     </Button>
                   </div>
                 </div>
+                )}
 
+                {canAssignRole && !isLocked(selectedUser) && (
                 <div className="border-t pt-4">
                   <label className="block text-xs sm:text-sm font-medium text-gray-700 mb-3">
                     Change Role
                   </label>
                   <div className="space-y-2">
-                    {['customer', 'employee', 'staff', 'driver', 'corporate_manager', 'admin']?.map((role) => (
+                    {assignableRoles?.map((role) => (
                       <button
                         key={role}
                         onClick={() => handleRoleUpdate(selectedUser?.id, role)}
@@ -1518,7 +1638,37 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                     ))}
                   </div>
                 </div>
+                )}
 
+                {selectedUser?.role === 'staff' && (
+                  <div className="border-t pt-4">
+                    <label htmlFor="staff-role-select" className="block text-xs sm:text-sm font-medium text-gray-700 mb-1">
+                      Staff Role
+                    </label>
+                    <p className="text-xs text-gray-500 mb-2">
+                      Decides which modules and actions this person can use in the Staff Dashboard.
+                    </p>
+                    <select
+                      id="staff-role-select"
+                      value={selectedUser?.staff_role_id || ''}
+                      onChange={e => handleStaffRoleUpdate(selectedUser?.id, e?.target?.value || null)}
+                      disabled={loading || !canAssignRole || isLocked(selectedUser)}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm capitalize focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-50 disabled:text-gray-500"
+                    >
+                      <option value="">— No staff role (no access) —</option>
+                      {staffRoles?.map(sr => (
+                        <option key={sr?.id} value={sr?.id}>{sr?.name?.replace(/_/g, ' ')}</option>
+                      ))}
+                    </select>
+                    {!selectedUser?.staff_role_id && (
+                      <p className="text-xs text-amber-600 mt-1.5">
+                        Without a staff role this person sees no modules in the Staff Dashboard.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {canEditUsers && !isLocked(selectedUser) && (
                 <div className="border-t pt-4">
                   <label className="block text-xs sm:text-sm font-medium text-gray-700 mb-3">
                     Company Assignment
@@ -1560,6 +1710,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                     ))}
                   </div>
                 </div>
+                )}
 
                 <div className="flex justify-end space-x-3 mt-6">
                   <Button
@@ -1695,6 +1846,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                     <Icon name="Filter" size={12} />
                     View Flagged Users
                   </button>
+                  {canDeactivateUsers && (
                   <button
                     onClick={handleSuspendAllFlagged}
                     disabled={loading}
@@ -1703,6 +1855,7 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                     <Icon name="PauseCircle" size={12} />
                     Suspend All Flagged
                   </button>
+                  )}
                   <button
                     onClick={() => { setAiScanResults({}); setAiScanSummary(null); setShowScanSummary(false); setShowFlaggedOnly(false); }}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-100 text-gray-600 border border-gray-200 hover:bg-gray-200 transition-colors"

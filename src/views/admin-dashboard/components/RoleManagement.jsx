@@ -4,179 +4,18 @@ import Icon from '../../../components/AppIcon';
 import { supabase } from '../../../lib/supabase';
 import { logAdminAction, AUDIT_ACTIONS } from '../../../utils/adminAuditLogger';
 import { useAuth } from '../../../contexts/AuthContext';
+import { useCan } from '../../../contexts/StaffPrivilegesContext';
+import {
+  PRIVILEGE_DEFINITIONS,
+  defaultPrivileges,
+  normalizePrivileges as migratePrivileges,
+  countPrivileges,
+  TOTAL_ACTIONS,
+  formatRoleName,
+} from '../../../lib/staffPrivileges';
 
-const PRIVILEGE_DEFINITIONS = [
-  {
-    key: 'users',
-    label: 'Manage Users',
-    icon: 'Users',
-    description: 'User account management',
-    actions: [
-      { key: 'view', label: 'View' },
-      { key: 'add', label: 'Add' },
-      { key: 'edit', label: 'Edit' },
-      { key: 'deactivate', label: 'Deactivate' },
-      { key: 'assign_role', label: 'Assign Role' },
-    ],
-  },
-  {
-    key: 'drivers',
-    label: 'Manage Drivers',
-    icon: 'UserCheck',
-    description: 'Driver KYC and applications',
-    actions: [
-      { key: 'view', label: 'View' },
-      { key: 'add', label: 'Add' },
-      { key: 'edit', label: 'Edit' },
-      { key: 'approve', label: 'Approve' },
-      { key: 'deactivate', label: 'Deactivate' },
-      { key: 'assign', label: 'Assign' },
-    ],
-  },
-  {
-    key: 'bookings',
-    label: 'Manage Bookings',
-    icon: 'Calendar',
-    description: 'Booking operations',
-    actions: [
-      { key: 'view', label: 'View' },
-      { key: 'create', label: 'Create' },
-      { key: 'edit', label: 'Edit' },
-      { key: 'cancel', label: 'Cancel' },
-      { key: 'assign', label: 'Assign' },
-    ],
-  },
-  {
-    key: 'fleet',
-    label: 'Manage Fleet',
-    icon: 'Car',
-    description: 'Vehicle management',
-    actions: [
-      { key: 'view', label: 'View' },
-      { key: 'add', label: 'Add' },
-      { key: 'edit', label: 'Edit' },
-      { key: 'deactivate', label: 'Deactivate' },
-      { key: 'assign', label: 'Assign' },
-    ],
-  },
-  {
-    key: 'partners',
-    label: 'Manage Partners',
-    icon: 'Handshake',
-    description: 'Fleet partner management',
-    actions: [
-      { key: 'view', label: 'View' },
-      { key: 'add', label: 'Add' },
-      { key: 'edit', label: 'Edit' },
-      { key: 'deactivate', label: 'Deactivate' },
-      { key: 'approve', label: 'Approve' },
-    ],
-  },
-  {
-    key: 'payments',
-    label: 'Manage Payments',
-    icon: 'CreditCard',
-    description: 'Transactions and disputes',
-    actions: [
-      { key: 'view', label: 'View' },
-      { key: 'edit', label: 'Edit' },
-      { key: 'refund', label: 'Refund' },
-      { key: 'dispute', label: 'Dispute' },
-    ],
-  },
-  {
-    key: 'settings',
-    label: 'Manage Settings',
-    icon: 'Settings',
-    description: 'App settings, rates, routes',
-    actions: [
-      { key: 'view', label: 'View' },
-      { key: 'edit', label: 'Edit' },
-      { key: 'create', label: 'Create' },
-      { key: 'deactivate', label: 'Deactivate' },
-    ],
-  },
-  {
-    key: 'reports',
-    label: 'View Reports',
-    icon: 'BarChart2',
-    description: 'Revenue charts and analytics',
-    actions: [
-      { key: 'view', label: 'View' },
-      { key: 'export', label: 'Export' },
-    ],
-  },
-  {
-    key: 'roles',
-    label: 'Manage Roles',
-    icon: 'Shield',
-    description: 'Staff roles and privileges',
-    actions: [
-      { key: 'view', label: 'View' },
-      { key: 'create', label: 'Create' },
-      { key: 'edit', label: 'Edit' },
-      { key: 'deactivate', label: 'Deactivate' },
-    ],
-  },
-];
-
-const defaultPrivileges = () =>
-  Object.fromEntries(
-    PRIVILEGE_DEFINITIONS?.map(p => [
-      p?.key,
-      Object.fromEntries(p?.actions?.map(a => [a?.key, false])),
-    ])
-  );
-
-// Migrate old flat boolean privileges to new nested structure
-const migratePrivileges = (raw) => {
-  if (!raw) return defaultPrivileges();
-  const base = defaultPrivileges();
-  // If already nested (new format), merge
-  const isNested = PRIVILEGE_DEFINITIONS?.some(p => typeof raw?.[p?.key] === 'object' && raw?.[p?.key] !== null);
-  if (isNested) {
-    return Object.fromEntries(
-      PRIVILEGE_DEFINITIONS?.map(p => [
-        p?.key,
-        { ...base?.[p?.key], ...(raw?.[p?.key] || {}) },
-      ])
-    );
-  }
-  // Old flat format: if manage_users was true, enable all actions for users
-  const legacyMap = {
-    manage_users: 'users',
-    manage_drivers: 'drivers',
-    manage_bookings: 'bookings',
-    manage_fleet: 'fleet',
-    manage_partners: 'partners',
-    manage_payments: 'payments',
-    manage_settings: 'settings',
-    view_reports: 'reports',
-    manage_roles: 'roles',
-  };
-  const result = { ...base };
-  Object.entries(legacyMap)?.forEach(([oldKey, newKey]) => {
-    if (raw?.[oldKey] === true) {
-      result[newKey] = Object.fromEntries(
-        PRIVILEGE_DEFINITIONS?.find(p => p?.key === newKey)?.actions?.map(a => [a?.key, true]) || []
-      );
-    }
-  });
-  return result;
-};
-
-const getPrivilegeCount = (privileges) => {
-  if (!privileges) return 0;
-  return Object.values(privileges)?.reduce((total, actions) => {
-    if (typeof actions === 'object' && actions !== null) {
-      return total + Object.values(actions)?.filter(Boolean)?.length;
-    }
-    return total + (actions ? 1 : 0);
-  }, 0);
-};
-
-const getTotalActions = () =>
-  PRIVILEGE_DEFINITIONS?.reduce((t, p) => t + p?.actions?.length, 0);
+const getPrivilegeCount = countPrivileges;
+const getTotalActions = () => TOTAL_ACTIONS;
 
 // Toggle component
 const SubPrivilegeToggle = ({ checked, onChange, disabled }) => (
@@ -263,7 +102,12 @@ const ModulePrivilegeCard = ({ module, values, onChange, disabled }) => {
 
 const RoleManagement = () => {
   const { userProfile } = useAuth();
+  const can = useCan();
+  const canCreate = can('roles', 'create');
+  const canEdit = can('roles', 'edit');
+  const canDelete = can('roles', 'deactivate');
   const [roles, setRoles] = useState([]);
+  const [memberCounts, setMemberCounts] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [selectedRole, setSelectedRole] = useState(null);
@@ -286,6 +130,14 @@ const RoleManagement = () => {
         ?.order('is_system_role', { ascending: false });
       if (error) throw error;
       setRoles(data || []);
+      // How many staff members hold each role (best effort; needs users.view for staff)
+      const { data: members } = await supabase
+        ?.from('user_profiles')
+        ?.select('id, staff_role_id')
+        ?.not('staff_role_id', 'is', null);
+      const counts = {};
+      (members || [])?.forEach(m => { counts[m?.staff_role_id] = (counts[m?.staff_role_id] || 0) + 1; });
+      setMemberCounts(counts);
     } catch (err) {
       console.error('Error loading roles:', err);
     } finally {
@@ -319,14 +171,15 @@ const RoleManagement = () => {
   };
 
   const handleSaveRole = async () => {
-    if (!editForm?.name?.trim()) { setError('Role name is required.'); return; }
+    const formattedName = selectedRole?.is_system_role ? selectedRole?.name : formatRoleName(editForm?.name);
+    if (!formattedName) { setError('Role name is required.'); return; }
     setSaving(true);
     setError('');
     try {
       const { error } = await supabase
         ?.from('staff_roles')
         ?.update({
-          name: editForm?.name?.trim(),
+          name: formattedName,
           description: editForm?.description?.trim(),
           privileges: editForm?.privileges,
           updated_at: new Date()?.toISOString(),
@@ -341,8 +194,8 @@ const RoleManagement = () => {
         actorRole: userProfile?.role,
         targetId: selectedRole?.id,
         targetType: 'staff_role',
-        targetName: editForm?.name?.trim(),
-        description: `Updated staff role: ${editForm?.name?.trim()}`,
+        targetName: formattedName,
+        description: `Updated staff role: ${formattedName}`,
         metadata: { role_id: selectedRole?.id, privilege_count: getPrivilegeCount(editForm?.privileges) },
       });
 
@@ -357,12 +210,14 @@ const RoleManagement = () => {
   };
 
   const handleCreateRole = async () => {
-    if (!newRole?.name?.trim()) { setError('Role name is required.'); return; }
+    const formattedName = formatRoleName(newRole?.name);
+    if (!formattedName) { setError('Role name is required.'); return; }
+    if (roles?.some(r => r?.name === formattedName)) { setError(`A role named "${formattedName}" already exists.`); return; }
     setSaving(true);
     setError('');
     try {
       const { data: createdRole, error } = await supabase?.from('staff_roles')?.insert({
-        name: newRole?.name?.trim()?.toLowerCase()?.replace(/\s+/g, '_'),
+        name: formattedName,
         description: newRole?.description?.trim(),
         privileges: newRole?.privileges,
         is_system_role: false,
@@ -394,7 +249,11 @@ const RoleManagement = () => {
 
   const handleDeleteRole = async (role) => {
     if (role?.is_system_role) { setError('System roles cannot be deleted.'); return; }
-    if (!window.confirm(`Delete role "${role?.name}"? This cannot be undone.`)) return;
+    const members = memberCounts?.[role?.id] || 0;
+    const warning = members
+      ? ` ${members} staff member${members === 1 ? '' : 's'} will lose this role and all its privileges.`
+      : '';
+    if (!window.confirm(`Delete role "${role?.name}"?${warning} This cannot be undone.`)) return;
     try {
       const { error } = await supabase?.from('staff_roles')?.delete()?.eq('id', role?.id);
       if (error) throw error;
@@ -440,13 +299,15 @@ const RoleManagement = () => {
           <h2 className="text-base sm:text-lg font-semibold text-gray-900">Role Management</h2>
           <p className="text-sm text-gray-500">Define staff roles and granular action-level privileges</p>
         </div>
-        <Button
-          onClick={() => { setShowCreateForm(true); setSelectedRole(null); setError(''); setSuccessMsg(''); }}
-          className="bg-blue-600 hover:bg-blue-700 text-white text-sm"
-        >
-          <Icon name="Plus" size={14} className="mr-1.5" />
-          New Role
-        </Button>
+        {canCreate && (
+          <Button
+            onClick={() => { setShowCreateForm(true); setSelectedRole(null); setError(''); setSuccessMsg(''); }}
+            className="bg-blue-600 hover:bg-blue-700 text-white text-sm"
+          >
+            <Icon name="Plus" size={14} className="mr-1.5" />
+            New Role
+          </Button>
+        )}
       </div>
 
       {successMsg && (
@@ -489,11 +350,16 @@ const RoleManagement = () => {
                     </div>
                     <p className="text-xs text-gray-500 mt-0.5 line-clamp-2">{role?.description}</p>
                     <p className="text-xs text-blue-600 mt-1 font-medium">
-                      {getPrivilegeCount(migratePrivileges(role?.privileges))} / {getTotalActions()} actions enabled
+                      {getPrivilegeCount(role?.privileges)} / {getTotalActions()} actions enabled
+                    </p>
+                    <p className="text-xs text-gray-400 mt-0.5">
+                      {memberCounts?.[role?.id] || 0} staff member{(memberCounts?.[role?.id] || 0) === 1 ? '' : 's'}
                     </p>
                   </div>
-                  {!role?.is_system_role && (
+                  {!role?.is_system_role && canDelete && (
                     <button
+                      title="Delete role"
+                      aria-label={`Delete role ${role?.name}`}
                       onClick={e => { e?.stopPropagation(); handleDeleteRole(role); }}
                       className="flex-shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-red-100 text-gray-400 hover:text-red-500 transition-colors"
                     >
@@ -508,7 +374,7 @@ const RoleManagement = () => {
 
         {/* Edit / Create Panel */}
         <div className="lg:col-span-2">
-          {showCreateForm && (
+          {showCreateForm && canCreate && (
             <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-4">
               <h3 className="text-sm font-semibold text-gray-900">Create New Role</h3>
               <div>
@@ -520,7 +386,9 @@ const RoleManagement = () => {
                   placeholder="e.g. booking_agent"
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
-                <p className="text-xs text-gray-400 mt-1">Spaces will be replaced with underscores.</p>
+                <p className="text-xs text-gray-400 mt-1">
+                  Saved as <span className="font-mono">{formatRoleName(newRole?.name) || 'role_name'}</span>. Assign it to staff from Add User or User Management.
+                </p>
               </div>
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-1">Description</label>
@@ -569,7 +437,7 @@ const RoleManagement = () => {
                   type="text"
                   value={editForm?.name}
                   onChange={e => setEditForm(p => ({ ...p, name: e?.target?.value }))}
-                  disabled={selectedRole?.is_system_role}
+                  disabled={selectedRole?.is_system_role || !canEdit}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50 disabled:text-gray-500"
                 />
               </div>
@@ -579,6 +447,7 @@ const RoleManagement = () => {
                   type="text"
                   value={editForm?.description}
                   onChange={e => setEditForm(p => ({ ...p, description: e?.target?.value }))}
+                  disabled={!canEdit}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
@@ -590,15 +459,19 @@ const RoleManagement = () => {
                 <PrivilegesEditor
                   privileges={editForm?.privileges}
                   onModuleChange={handleModuleChange}
-                  disabled={!!selectedRole?.is_system_role}
+                  disabled={!!selectedRole?.is_system_role || !canEdit}
                 />
               </div>
               <div className="flex gap-3 pt-2">
-                <Button variant="outline" onClick={() => setSelectedRole(null)} className="flex-1" disabled={saving}>Cancel</Button>
-                <Button onClick={handleSaveRole} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white" disabled={saving}>
-                  {saving ? <Icon name="Loader2" size={14} className="animate-spin mr-1" /> : <Icon name="Save" size={14} className="mr-1" />}
-                  Save Changes
+                <Button variant="outline" onClick={() => setSelectedRole(null)} className="flex-1" disabled={saving}>
+                  {canEdit ? 'Cancel' : 'Close'}
                 </Button>
+                {canEdit && !selectedRole?.is_system_role && (
+                  <Button onClick={handleSaveRole} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white" disabled={saving}>
+                    {saving ? <Icon name="Loader2" size={14} className="animate-spin mr-1" /> : <Icon name="Save" size={14} className="mr-1" />}
+                    Save Changes
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -609,7 +482,9 @@ const RoleManagement = () => {
                 <Icon name="Shield" size={22} className="text-gray-400" />
               </div>
               <p className="text-sm font-medium text-gray-700">Select a role to edit its privileges</p>
-              <p className="text-xs text-gray-400 mt-1">Or create a new custom role with granular action-level permissions</p>
+              <p className="text-xs text-gray-400 mt-1">
+                {canCreate ? 'Or create a new custom role with granular action-level permissions' : 'You can view roles but not change them'}
+              </p>
             </div>
           )}
         </div>

@@ -19,6 +19,8 @@ import AppSettings from '../admin-dashboard/components/AppSettings';
 import RoleManagement from '../admin-dashboard/components/RoleManagement';
 import AdminAuditPanel from '../admin-dashboard/components/AdminAuditPanel';
 import bookingService from '../../services/bookingService';
+import { StaffPrivilegesProvider } from '../../contexts/StaffPrivilegesContext';
+import { normalizePrivileges, hasPrivilege } from '../../lib/staffPrivileges';
 import vehicleService from '../../utils/vehicleService';
 
 // Module definitions — maps privilege keys to sidebar items and components
@@ -158,11 +160,10 @@ const StaffDashboard = () => {
 
         if (roleData) {
           setStaffRole(roleData);
-          const parsed = parsePrivileges(roleData?.privileges);
-          setPrivileges(parsed);
-          // Set first accessible module as active
-          const firstModule = MODULE_DEFINITIONS?.find(m => hasAccess(parsed, m?.key, m?.requiredAction));
-          if (firstModule) setActiveTab(firstModule?.key);
+          setPrivileges(normalizePrivileges(roleData?.privileges));
+        } else {
+          // Role was deleted — no privileges
+          setPrivileges({});
         }
       } else {
         // No role assigned — no privileges
@@ -176,22 +177,7 @@ const StaffDashboard = () => {
     }
   };
 
-  const parsePrivileges = (raw) => {
-    if (!raw) return {};
-    if (typeof raw === 'string') {
-      try { return JSON.parse(raw); } catch { return {}; }
-    }
-    return raw;
-  };
-
-  const hasAccess = (privs, moduleKey, action = 'view') => {
-    if (!privs) return false;
-    const modulePriv = privs?.[moduleKey];
-    if (!modulePriv) return false;
-    if (typeof modulePriv === 'boolean') return modulePriv;
-    if (typeof modulePriv === 'object') return !!modulePriv?.[action];
-    return false;
-  };
+  const hasAccess = (privs, moduleKey, action = 'view') => hasPrivilege(privs, moduleKey, action);
 
   const canDo = (moduleKey, action) => hasAccess(privileges, moduleKey, action);
 
@@ -202,7 +188,7 @@ const StaffDashboard = () => {
 
   // Load data for overview stats
   useEffect(() => {
-    if (privileges && Object.keys(privileges)?.length > 0) {
+    if (accessibleModules?.length > 0) {
       loadDashboardData();
     }
   }, [privileges]);
@@ -341,7 +327,11 @@ const StaffDashboard = () => {
       fleet: { vehicles, onUpdate: loadDashboardData, readOnly: !canDo('fleet', 'edit') },
     };
 
-    return activeModule?.component(moduleProps?.[activeTab] || {});
+    return (
+      <StaffPrivilegesProvider privileges={privileges}>
+        {activeModule?.component(moduleProps?.[activeTab] || {})}
+      </StaffPrivilegesProvider>
+    );
   };
 
   return (
@@ -373,7 +363,7 @@ const StaffDashboard = () => {
                   {staffRole && (
                     <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-xs font-medium bg-primary/10 text-primary">
                       <Shield size={10} />
-                      {staffRole?.name}
+                      <span className="capitalize">{staffRole?.name?.replace(/_/g, ' ')}</span>
                     </span>
                   )}
                 </div>
@@ -465,10 +455,10 @@ const StaffDashboard = () => {
 // Overview component shown on initial load
 const StaffOverview = ({ stats, privileges, accessibleModules, staffRole, onNavigate }) => {
   const statCards = [
-    { label: 'Total Bookings', value: stats?.totalBookings, icon: Calendar, color: 'purple', show: !!privileges?.bookings?.view || !!privileges?.bookings },
-    { label: 'Active Bookings', value: stats?.activeBookings, icon: Clock, color: 'orange', show: !!privileges?.bookings?.view || !!privileges?.bookings },
-    { label: 'Total Users', value: stats?.totalUsers, icon: Users, color: 'green', show: !!privileges?.users?.view || !!privileges?.users },
-    { label: 'Fleet Vehicles', value: stats?.totalVehicles, icon: Car, color: 'blue', show: !!privileges?.fleet?.view || !!privileges?.fleet },
+    { label: 'Total Bookings', value: stats?.totalBookings, icon: Calendar, color: 'purple', show: !!privileges?.bookings?.view },
+    { label: 'Active Bookings', value: stats?.activeBookings, icon: Clock, color: 'orange', show: !!privileges?.bookings?.view },
+    { label: 'Total Users', value: stats?.totalUsers, icon: Users, color: 'green', show: !!privileges?.users?.view },
+    { label: 'Fleet Vehicles', value: stats?.totalVehicles, icon: Car, color: 'blue', show: !!privileges?.fleet?.view },
   ]?.filter(s => s?.show);
 
   const colorMap = {
@@ -488,7 +478,7 @@ const StaffOverview = ({ stats, privileges, accessibleModules, staffRole, onNavi
           </div>
           <div>
             <p className="text-sm text-gray-500">Your assigned role</p>
-            <p className="text-lg font-bold text-gray-900">{staffRole?.name}</p>
+            <p className="text-lg font-bold text-gray-900 capitalize">{staffRole?.name?.replace(/_/g, ' ')}</p>
             {staffRole?.description && <p className="text-xs text-gray-500 mt-0.5">{staffRole?.description}</p>}
           </div>
           <div className="ml-auto text-right">
@@ -536,7 +526,7 @@ const StaffOverview = ({ stats, privileges, accessibleModules, staffRole, onNavi
               // Count enabled actions for this module
               const modulePriv = privileges?.[module?.key];
               const enabledActions = typeof modulePriv === 'object' && modulePriv !== null
-                ? Object.entries(modulePriv)?.filter(([, v]) => v)?.map(([k]) => k)
+                ? Object.entries(modulePriv)?.filter(([, v]) => v)?.map(([k]) => k?.replace(/_/g, ' '))
                 : [];
 
               return (

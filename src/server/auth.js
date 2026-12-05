@@ -1,5 +1,6 @@
 import 'server-only';
 import { db } from './db';
+import { privilegeSet } from '@/lib/staffPrivileges';
 
 export const ADMIN_ROLES = new Set(['admin', 'super_admin', 'superadmin']);
 
@@ -135,6 +136,21 @@ async function resolveProfile(identityUser) {
   }
 }
 
+/** Loads a staff role and its privileges (as a Set of "module.action"). */
+async function loadStaffRole(staffRoleId) {
+  if (!staffRoleId) return null;
+  const res = await db().pool.query('SELECT id, name, privileges FROM public.staff_roles WHERE id = $1', [staffRoleId]);
+  const row = res.rows[0];
+  return row ? { role: { id: row.id, name: row.name }, privileges: privilegeSet(row.privileges) } : null;
+}
+
+/** True when the caller is an admin, or a staff member holding any of the privileges. */
+export function canStaff(auth, ...privileges) {
+  if (!auth) return false;
+  if (auth.isAdmin) return true;
+  return privileges.some((p) => auth.staffPrivileges?.has(p));
+}
+
 /**
  * Returns the caller's verified identity and profile, or null when the request
  * carries no valid Identity token. `uid` is the profile id used throughout the
@@ -149,7 +165,11 @@ export async function getRequestAuth(request) {
   if (!profile) return null;
   const role = String(profile.role || 'customer');
   const active = profile.is_active !== false && profile.is_suspended !== true;
+  const staff = role === 'staff' && active ? await loadStaffRole(profile.staff_role_id) : null;
   return {
+    staffRole: staff?.role || null,
+    // Set of "module.action" strings for staff accounts; null for everyone else.
+    staffPrivileges: role === 'staff' && active ? staff?.privileges || new Set() : null,
     token,
     identityUser,
     profile,

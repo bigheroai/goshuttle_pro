@@ -1,13 +1,13 @@
 import { getPaymongoSettings, paymongoRequest, secretKeyFor } from '@/server/paymongo';
-import { getRequestAuth, json } from '@/server/auth';
+import { getRequestAuth, canStaff, json } from '@/server/auth';
 
 export const dynamic = 'force-dynamic';
 
-/** Admin-only: issue a PayMongo refund. Body: { paymentId, amountInPHP, notes } */
+/** Admins, or staff with the payments.refund privilege: issue a PayMongo refund. Body: { paymentId, amountInPHP, notes } */
 export async function POST(request) {
   const auth = await getRequestAuth(request);
   if (!auth) return json({ error: 'Not authenticated' }, 401);
-  if (!auth.isAdmin) return json({ error: 'Admin access required' }, 403);
+  if (!canStaff(auth, 'payments.refund')) return json({ error: 'Admin access required' }, 403);
 
   let body;
   try {

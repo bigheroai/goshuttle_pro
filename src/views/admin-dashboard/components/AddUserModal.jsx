@@ -4,17 +4,28 @@ import Icon from '../../../components/AppIcon';
 import { supabase } from '../../../lib/supabase';
 import { logAdminAction, AUDIT_ACTIONS } from '../../../utils/adminAuditLogger';
 import { useAuth } from '../../../contexts/AuthContext';
+import { useIsStaffView } from '../../../contexts/StaffPrivilegesContext';
 
 const ROLE_OPTIONS = [
   { value: 'customer', label: 'Customer', description: 'Regular booking user' },
-  { value: 'staff', label: 'Staff', description: 'Internal Goshuttle staff member' },
+  { value: 'staff', label: 'Staff', description: 'Internal staff such as Guards or Dispatchers. Access depends on the staff role you pick.' },
   { value: 'corporate_manager', label: 'Corporate Manager', description: 'Manages corporate account bookings' },
   { value: 'employee', label: 'Employee', description: 'Corporate employee' },
   { value: 'admin', label: 'Admin', description: 'Full system administrator' },
+  { value: 'super_admin', label: 'Super Admin', description: 'Administrator who can also create other super admins', superAdminOnly: true },
 ];
+
+/** Account types a staff member with the users.add privilege may create (mirrors the server). */
+const STAFF_CREATABLE = ['customer', 'employee', 'corporate_manager'];
 
 const AddUserModal = ({ onClose, onSuccess }) => {
   const { userProfile } = useAuth();
+  const isStaffView = useIsStaffView();
+  const roleOptions = ROLE_OPTIONS.filter(opt => {
+    if (isStaffView) return STAFF_CREATABLE.includes(opt.value);
+    if (opt.superAdminOnly) return userProfile?.role === 'super_admin';
+    return true;
+  });
   const [form, setForm] = useState({
     full_name: '',
     email: '',
@@ -57,6 +68,10 @@ const AddUserModal = ({ onClose, onSuccess }) => {
       setError('Password must be at least 8 characters.');
       return;
     }
+    if (form?.role === 'staff' && !form?.staff_role_id) {
+      setError('Choose a staff role (for example Guard or Dispatcher) for this staff member.');
+      return;
+    }
 
     setLoading(true);
     setError('');
@@ -77,7 +92,7 @@ const AddUserModal = ({ onClose, onSuccess }) => {
           full_name: form?.full_name?.trim(),
           role: form?.role,
           phone: form?.phone?.trim() || null,
-          staff_role_id: form?.staff_role_id || null,
+          staff_role_id: form?.role === 'staff' ? form?.staff_role_id || null : null,
           notes: form?.notes?.trim() || null,
         }),
       });
@@ -94,7 +109,12 @@ const AddUserModal = ({ onClose, onSuccess }) => {
         targetType: 'user',
         targetName: form?.full_name?.trim(),
         description: `Created new ${form?.role} account for ${form?.full_name?.trim()}`,
-        metadata: { email: form?.email?.trim()?.toLowerCase(), role: form?.role, has_staff_role: !!form?.staff_role_id },
+        metadata: {
+          email: form?.email?.trim()?.toLowerCase(),
+          role: form?.role,
+          has_staff_role: form?.role === 'staff' && !!form?.staff_role_id,
+          staff_role_name: form?.role === 'staff' ? staffRoles?.find(r => r?.id === form?.staff_role_id)?.name || null : null,
+        },
       });
 
       onSuccess?.(`User "${form?.full_name}" created successfully.`);
@@ -106,7 +126,8 @@ const AddUserModal = ({ onClose, onSuccess }) => {
     }
   };
 
-  const isStaffRole = ['staff', 'admin']?.includes(form?.role);
+  const isStaffRole = form?.role === 'staff';
+  const selectedStaffRole = staffRoles?.find(r => r?.id === form?.staff_role_id);
 
   return (
     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
@@ -211,7 +232,7 @@ const AddUserModal = ({ onClose, onSuccess }) => {
               User Role <span className="text-red-500">*</span>
             </label>
             <div className="grid grid-cols-1 gap-2">
-              {ROLE_OPTIONS?.map(opt => (
+              {roleOptions?.map(opt => (
                 <button
                   key={opt?.value}
                   type="button"
@@ -236,19 +257,33 @@ const AddUserModal = ({ onClose, onSuccess }) => {
           </div>
 
           {/* Staff Role (only for staff/admin) */}
-          {isStaffRole && staffRoles?.length > 0 && (
+          {isStaffRole && (
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Staff Role / Privileges</label>
-              <select
-                value={form?.staff_role_id}
-                onChange={e => handleChange('staff_role_id', e?.target?.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-              >
-                <option value="">— Select a staff role —</option>
-                {staffRoles?.map(sr => (
-                  <option key={sr?.id} value={sr?.id}>{sr?.name} — {sr?.description}</option>
-                ))}
-              </select>
+              <label htmlFor="add-user-staff-role" className="block text-sm font-medium text-gray-700 mb-1">
+                Staff Role <span className="text-red-500">*</span>
+              </label>
+              {staffRoles?.length > 0 ? (
+                <>
+                  <select
+                    id="add-user-staff-role"
+                    value={form?.staff_role_id}
+                    onChange={e => handleChange('staff_role_id', e?.target?.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm capitalize focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  >
+                    <option value="">— Select a staff role —</option>
+                    {staffRoles?.map(sr => (
+                      <option key={sr?.id} value={sr?.id}>{sr?.name?.replace(/_/g, ' ')}</option>
+                    ))}
+                  </select>
+                  {selectedStaffRole?.description && (
+                    <p className="text-xs text-gray-500 mt-1.5">{selectedStaffRole?.description}</p>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                  No staff roles exist yet. Create one in Role Management first.
+                </p>
+              )}
             </div>
           )}
 

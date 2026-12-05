@@ -9,6 +9,9 @@ export async function executeRpc(client, ctx, name, args = {}) {
   if (!access) throw new QueryError(`Could not find the function public.${name}`, 404, 'PGRST202');
   if (access === 'authenticated' && !ctx.uid) throw new QueryError('Not authenticated', 401, '42501');
   if (access === 'admin' && !ctx.isAdmin) throw new QueryError('Admin access required', 403, '42501');
+  if (typeof access === 'object' && !ctx.isAdmin && !access.staff?.some((p) => ctx.staffPrivileges?.has(p))) {
+    throw new QueryError('Your role does not allow this action', 403, '42501');
+  }
 
   const selfArg = RPC_SELF_ARGS[name];
   if (selfArg && !ctx.isAdmin && args?.[selfArg] != null && args[selfArg] !== ctx.uid) {
