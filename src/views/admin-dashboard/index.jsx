@@ -35,7 +35,7 @@ import PendingUserReview from './components/PendingUserReview';
 import DataMigration from './components/DataMigration';
 
 const AdminDashboard = () => {
-  const { user, userProfile, isAdmin, loading } = useAuth();
+  const { user, userProfile, isAdmin, loading, profileLoading, profileError, refreshUserProfile, signOut } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [stats, setStats] = useState({
@@ -61,6 +61,21 @@ const AdminDashboard = () => {
       }
     }
   }, [userProfile, isAdmin, loading]);
+
+  // Not signed in (or the session ended): send them to the admin sign-in page
+  // instead of leaving them on a spinner.
+  useEffect(() => {
+    if (loading || user) return undefined;
+    let cancelled = false;
+    // Double-check with the auth client so a state update still in flight
+    // right after sign-in doesn't bounce the admin back to the login page.
+    supabase?.auth?.getSession()?.then(({ data }) => {
+      if (!cancelled && !data?.session?.user) window.location.replace('/admin/auth/login');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, user]);
 
   useEffect(() => {
     if (!loading && isAdmin && userProfile) {
@@ -170,6 +185,30 @@ const AdminDashboard = () => {
           <h1 className="text-2xl font-bold text-gray-900 mb-2">Access Denied</h1>
           <p className="text-gray-600 mb-4">You don't have permission to access the admin dashboard.</p>
           <Button onClick={() => window.location.href = '/customer-account'}>Go to Customer Account</Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!loading && user && !userProfile && profileError && !profileLoading) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
+        <div className="text-center max-w-md">
+          <Icon name="AlertTriangle" size={40} className="text-amber-500 mx-auto mb-4" />
+          <h1 className="text-xl font-semibold text-gray-900 mb-2">We couldn't load your account</h1>
+          <p className="text-gray-600 mb-6">You're signed in, but your profile didn't load. This is usually a temporary connection problem.</p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Button onClick={() => refreshUserProfile()}>Try again</Button>
+            <Button
+              variant="outline"
+              onClick={async () => {
+                await signOut();
+                window.location.replace('/admin/auth/login');
+              }}
+            >
+              Sign in again
+            </Button>
+          </div>
         </div>
       </div>
     );

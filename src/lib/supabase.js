@@ -259,11 +259,41 @@ async function loadServerProfile(force = false) {
   let promise = null;
   promise = (async () => {
     try {
-      const res = await fetch('/api/auth/me', { credentials: 'same-origin', headers: authHeaders() });
-      if (!res.ok) return null;
-      const value = await res.json();
-      profileCache = { token, value };
-      return value;
+      let current = token;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        let res = null;
+        try {
+          res = await fetch('/api/auth/me', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { Authorization: `Bearer ${current}` },
+          });
+        } catch {
+          res = null; // network blip: retry below
+        }
+        if (res?.ok) {
+          const value = await res.json().catch(() => null);
+          if (value?.profile) {
+            profileCache = { token: current, value };
+            return value;
+          }
+        }
+        if (res?.status === 401) {
+          // The sign-in token may have expired (e.g. a tab left open for over
+          // an hour). Refresh it and try again with the new one.
+          try {
+            await refreshIdentitySession();
+          } catch {
+            /* refresh token no longer valid */
+          }
+          const next = accessToken();
+          if (!next) return null;
+          if (next === current && attempt > 0) return null;
+          current = next;
+        }
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+      }
+      return null;
     } catch {
       return null;
     } finally {
@@ -503,6 +533,11 @@ const auth = {
       }
       return { data: null, error: friendly };
     }
+  },
+  /** Re-fetches the signed-in person's profile from the server (bypassing the cache). */
+  async reloadProfile() {
+    const server = await loadServerProfile(true);
+    return server?.profile || null;
   },
   onAuthStateChange(callback) {
     listeners.add(callback);
