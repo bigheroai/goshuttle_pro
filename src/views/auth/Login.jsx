@@ -7,6 +7,7 @@ import Icon from '../../components/AppIcon';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import Header from '../../components/ui/Header';
+import { useDemoLogins } from '../../hooks/useDemoLogins';
 
 const Login = () => {
   const navigate = useNavigate();
@@ -57,20 +58,7 @@ const Login = () => {
     }
   };
 
-  const demoCredentials = [
-    {
-      type: 'Corporate Manager',
-      email: 'manager@techcorp.com',
-      password: 'manager123',
-      description: 'Company fleet management'
-    },
-    {
-      type: 'Customer',
-      email: 'customer@email.com',
-      password: 'customer123',
-      description: 'Regular user access'
-    }
-  ];
+  const demoCredentials = useDemoLogins('customer');
 
   const fillDemoCredentials = (email, password) => {
     setFormData({ email, password });
@@ -209,7 +197,8 @@ const Login = () => {
               </div>
             </form>
 
-            {/* Demo Credentials Section */}
+            {/* Demo Credentials Section (admins can hide or edit it under Settings → Demo logins) */}
+            {demoCredentials.length > 0 && (
             <div className="mt-8 border-t border-gray-200 pt-6">
               <h3 className="text-sm font-medium text-gray-700 mb-4">Demo Credentials</h3>
               <div className="space-y-2">
@@ -221,7 +210,7 @@ const Login = () => {
                   >
                     <div className="flex items-center justify-between">
                       <div>
-                        <p className="text-sm font-medium text-gray-900">{credential?.type}</p>
+                        <p className="text-sm font-medium text-gray-900">{credential?.label}</p>
                         <p className="text-xs text-gray-500">{credential?.description}</p>
                       </div>
                       <Icon name="Copy" size={16} className="text-gray-400" />
@@ -241,6 +230,7 @@ const Login = () => {
                 Click on any demo credential to auto-fill the form
               </p>
             </div>
+            )}
           </div>
         </div>
       </div>
