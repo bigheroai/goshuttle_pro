@@ -6,11 +6,13 @@ import Button from '../../components/ui/Button';
 import { useAuth } from '../../contexts/AuthContext';
 import FleetManagement from './components/FleetManagement';
 import AppSettings from './components/AppSettings';
+import DemoLoginSettings from './components/DemoLoginSettings';
+import AccountCredentialsForm from './components/AccountCredentialsForm';
 import UserManagement from './components/UserManagement';
 import BookingManagement from './components/BookingManagement';
 import CorporateManagement from './components/CorporateManagement';
 import { supabase } from '../../lib/supabase';
-import { Users, Settings, Building2, Car, Calendar, TrendingUp, Handshake, History, Bell, Activity, Route, Menu, X, BookOpen, DollarSign, MapPin, CreditCard, BarChart2, ShieldAlert, UserCheck, Shield, Mail, FileText, Wallet, Receipt, Database as DatabaseBackupIcon } from 'lucide-react';
+import { Users, Settings, Building2, Car, Calendar, TrendingUp, Handshake, History, Bell, Activity, Route, Menu, X, BookOpen, DollarSign, MapPin, CreditCard, BarChart2, ShieldAlert, UserCheck, Shield, Mail, FileText, Wallet, Receipt, Database as DatabaseBackupIcon, KeyRound, UserCog } from 'lucide-react';
 import PartnerManagement from './components/PartnerManagement';
 import AuditTrail from './components/AuditTrail';
 import NotificationLogs from './components/NotificationLogs';
@@ -175,6 +177,8 @@ const AdminDashboard = () => {
     { id: 'audit', label: 'Audit Trail', icon: History },
     { id: 'notifications', label: 'Notification Logs', icon: Bell },
     { id: 'settings', label: 'Settings', icon: Settings },
+    { id: 'demo-logins', label: 'Demo Logins', icon: KeyRound },
+    { id: 'my-account', label: 'My Account', icon: UserCog },
     { id: 'data-migration', label: 'Supabase Import', icon: Activity },
     ...(isSuperAdmin ? [{ id: 'db-backup', label: 'Backup & Restore', icon: DatabaseBackupIcon }] : [])
   ];
@@ -451,6 +455,18 @@ const AdminDashboard = () => {
         return <NotificationLogs />;
       case 'settings':
         return <AppSettings onNavigate={setActiveTab} />;
+      case 'demo-logins':
+        return <DemoLoginSettings />;
+      case 'my-account':
+        return (
+          <div className="max-w-3xl bg-white rounded-xl border border-gray-200 shadow-sm p-5 sm:p-6">
+            <h3 className="text-sm font-semibold text-gray-900">Sign-in details</h3>
+            <p className="text-sm text-gray-500 mt-0.5 mb-5">
+              Signed in as {isSuperAdmin ? 'Super Admin' : 'Admin'}. Change your name, sign-in email or password.
+            </p>
+            {userProfile && <AccountCredentialsForm account={userProfile} isSelf onSaved={() => refreshUserProfile?.()} />}
+          </div>
+        );
       case 'ai-security':
         return <AISecuritySettings />;
       case 'data-migration':
@@ -497,6 +513,9 @@ const AdminDashboard = () => {
                 <div>
                   <p className="text-xs text-gray-500">Signed in as</p>
                   <p className="text-sm font-semibold text-gray-900 truncate">{userProfile?.full_name}</p>
+                  <p className="text-xs text-gray-500 truncate">
+                    {isSuperAdmin ? 'Super Admin' : isAdmin ? 'Admin' : userProfile?.role} · {userProfile?.email}
+                  </p>
                 </div>
                 <button
                   onClick={() => setSidebarOpen(false)}

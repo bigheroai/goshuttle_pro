@@ -4,13 +4,14 @@ import Icon from '../../../components/AppIcon';
 import { supabase } from '../../../lib/supabase';
 import AddUserModal from './AddUserModal';
 import AddDriverModal from './AddDriverModal';
+import AccountCredentialsForm from './AccountCredentialsForm';
 import { logAdminAction, AUDIT_ACTIONS } from '../../../utils/adminAuditLogger';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useCan, useIsStaffView } from '../../../contexts/StaffPrivilegesContext';
 import { detectFakeUser } from '../../../services/fakeUserDetectionService';
 
 const UserManagement = ({ users: propUsers, onUpdate }) => {
-  const { userProfile } = useAuth();
+  const { userProfile, refreshUserProfile } = useAuth();
   // Admins can do everything; staff get what their role allows (also enforced on the server).
   const can = useCan();
   const isStaffView = useIsStaffView();
@@ -37,6 +38,8 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
   ];
   const [staffRoles, setStaffRoles] = useState([]);
   const [selectedUser, setSelectedUser] = useState(null);
+  // Account whose sign-in email/password is being changed (Super Admins only).
+  const [loginUser, setLoginUser] = useState(null);
   const [loading, setLoading] = useState(false);
   const [fetchLoading, setFetchLoading] = useState(false);
   const [users, setUsers] = useState(propUsers || []);
@@ -1129,6 +1132,17 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                       >
                         Edit
                       </Button>
+                      {!isStaffView && (isSuperAdmin || user?.id === userProfile?.id) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setLoginUser(user)}
+                        title="Change this account's sign-in email or password"
+                      >
+                        <Icon name="KeyRound" size={14} className="mr-1" />
+                        Login
+                      </Button>
+                      )}
                       {canDeactivateUsers && !isLocked(user) && (
                       <Button
                         variant="outline"
@@ -1238,6 +1252,12 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                 <Icon name="Edit" size={14} className="mr-1" />
                 Edit
               </Button>
+              {!isStaffView && (isSuperAdmin || user?.id === userProfile?.id) && (
+              <Button variant="outline" size="sm" onClick={() => setLoginUser(user)} className="text-xs">
+                <Icon name="KeyRound" size={14} className="mr-1" />
+                Login
+              </Button>
+              )}
               {canDeactivateUsers && !isLocked(user) && (
               <Button
                 variant="outline"
@@ -1885,6 +1905,35 @@ const UserManagement = ({ users: propUsers, onUpdate }) => {
                 <p className="text-sm text-green-700 font-medium">All {aiScanSummary?.total} users passed the AI fraud detection scan. No suspicious accounts found.</p>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {loginUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="login-modal-title">
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-5 sm:p-6">
+            <div className="flex items-start justify-between gap-4 mb-4">
+              <div>
+                <h3 id="login-modal-title" className="text-lg font-semibold text-gray-900">Change sign-in details</h3>
+                <p className="text-sm text-gray-500 mt-0.5">
+                  {loginUser?.full_name || loginUser?.email} · {getRoleBadge(loginUser?.role)}
+                </p>
+              </div>
+              <button type="button" onClick={() => setLoginUser(null)} className="p-1 text-gray-400 hover:text-gray-600" aria-label="Close">
+                <Icon name="X" size={20} />
+              </button>
+            </div>
+            <AccountCredentialsForm
+              account={loginUser}
+              isSelf={loginUser?.id === userProfile?.id}
+              onCancel={() => setLoginUser(null)}
+              onSaved={(profile) => {
+                if (!profile) return;
+                setUsers((list) => list.map((u) => (u?.id === profile.id ? { ...u, ...profile } : u)));
+                setLoginUser((u) => (u ? { ...u, ...profile } : u));
+                if (profile.id === userProfile?.id) refreshUserProfile?.();
+              }}
+            />
           </div>
         </div>
       )}

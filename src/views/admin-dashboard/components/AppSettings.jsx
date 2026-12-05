@@ -6,6 +6,7 @@ import { useAuth } from '../../../contexts/AuthContext';
 import { useAppSettings } from '../../../hooks/useAppSettings';
 import MailboxSettings from './MailboxSettings';
 import DemoLoginSettings from './DemoLoginSettings';
+import AccountCredentialsForm from './AccountCredentialsForm';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -17,6 +18,7 @@ const SECTIONS = [
   { id: 'seo', label: 'SEO & sharing', icon: 'Search', description: 'How the site appears in search results and when shared on social media.' },
   { id: 'email', label: 'Email delivery', icon: 'Mail', description: 'The mailbox that sends booking confirmations and notifications.' },
   { id: 'notifications', label: 'Notifications', icon: 'Bell', description: 'Which booking events email your team, and who receives them.' },
+  { id: 'my-account', label: 'My account', icon: 'UserCog', description: 'Change your own name, sign-in email and password.' },
   { id: 'demo-logins', label: 'Demo logins', icon: 'KeyRound', description: 'Show or hide the demo quick-login cards on the sign-in pages, and edit their emails and passwords.' },
 ];
 
@@ -258,7 +260,7 @@ function hostOf(url) {
 // ---------------------------------------------------------------------------
 
 const AppSettings = ({ onNavigate }) => {
-  const { user } = useAuth();
+  const { user, userProfile, refreshUserProfile } = useAuth();
   const { refreshMetaTags } = useAppSettings();
 
   const [raw, setRaw] = useState({});
@@ -685,6 +687,19 @@ const AppSettings = ({ onNavigate }) => {
                 </div>
               </Card>
             </>
+          )}
+
+          {section === 'my-account' && (
+            <Card
+              title="Sign-in details"
+              description={`You are signed in as ${['super_admin', 'superadmin'].includes(userProfile?.role) ? 'a Super Admin' : 'an Admin'}. Changing your email or password signs you in with the new details from your next sign-in.`}
+            >
+              {userProfile ? (
+                <AccountCredentialsForm account={userProfile} isSelf onSaved={() => refreshUserProfile?.()} />
+              ) : (
+                <p className="text-sm text-gray-500">Loading your account…</p>
+              )}
+            </Card>
           )}
 
           {section === 'demo-logins' && <DemoLoginSettings />}

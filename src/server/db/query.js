@@ -136,6 +136,26 @@ function guardSuperAdminRole(ctx, table, rows) {
   }
 }
 
+async function hasActiveSuperAdmin(client) {
+  const res = await client.query(
+    `SELECT 1 FROM public.user_profiles
+     WHERE role::text IN ('super_admin', 'superadmin') AND is_active IS NOT FALSE AND is_suspended IS NOT TRUE LIMIT 1`,
+  );
+  return Boolean(res.rows[0]);
+}
+
+/**
+ * Runs after an update or delete on user_profiles, inside the same
+ * transaction: if the change removed the last active Super Admin, the whole
+ * change is undone. `hadSuperAdmin` is the state before the write.
+ */
+async function requireRemainingSuperAdmin(client, table, hadSuperAdmin) {
+  if (table !== 'user_profiles' || !hadSuperAdmin) return;
+  if (!(await hasActiveSuperAdmin(client))) {
+    throw new QueryError('There must always be at least one active Super Admin. Promote another account first.', 409, '23514');
+  }
+}
+
 function protectedColumns(ctx, table) {
   if (ctx.isAdmin) return new Set();
   return new Set(policyFor(table).protect || []);
@@ -679,10 +699,12 @@ async function runUpdate(client, ctx, catalog, spec) {
   const where = buildFilters(catalog, table, 't0', params, spec.filters);
   const access = accessCondition(ctx, table, 'update', 't0', grant);
   if (access) where.push(access);
+  const hadSuperAdmin = table === 'user_profiles' && (await hasActiveSuperAdmin(client));
   const sql = `UPDATE public.${q(table)} AS t0 SET ${sets.join(', ')} WHERE ${where.map((w) => `(${w})`).join(' AND ')} RETURNING t0."id"`;
   const res = await client.query(sql, params.values);
   const ids = res.rows.map((r) => r.id);
   await verifyRows(client, ctx, table, 'update', ids, grant);
+  if (ids.length) await requireRemainingSuperAdmin(client, table, hadSuperAdmin);
   return { ids };
 }
 
@@ -693,8 +715,10 @@ async function runDelete(client, ctx, catalog, spec) {
   const where = buildFilters(catalog, table, 't0', params, spec.filters);
   const access = accessCondition(ctx, table, 'delete', 't0');
   if (access) where.push(access);
+  const hadSuperAdmin = table === 'user_profiles' && (await hasActiveSuperAdmin(client));
   const sql = `DELETE FROM public.${q(table)} AS t0 WHERE ${where.map((w) => `(${w})`).join(' AND ')} RETURNING to_jsonb(t0) AS r`;
   const res = await client.query(sql, params.values);
+  if (res.rows.length) await requireRemainingSuperAdmin(client, table, hadSuperAdmin);
   return { rows: res.rows.map((r) => r.r) };
 }
 

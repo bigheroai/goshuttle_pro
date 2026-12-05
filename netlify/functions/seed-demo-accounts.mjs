@@ -16,7 +16,7 @@ import { admin } from '@netlify/identity';
 import { getDatabase } from '@netlify/database';
 
 const DEMO_ACCOUNTS = [
-  { email: 'admin@goshuttlepro.com', role: 'admin', fullName: 'GoShuttle Admin', passwordVar: 'DEMO_ADMIN_PASSWORD' },
+  { email: 'admin@goshuttlepro.com', role: 'super_admin', fullName: 'GoShuttle Super Admin', passwordVar: 'DEMO_ADMIN_PASSWORD' },
   { email: 'manager@techcorp.com', role: 'corporate_manager', fullName: 'TechCorp Manager', passwordVar: 'DEMO_MANAGER_PASSWORD' },
   { email: 'customer@email.com', role: 'customer', fullName: 'Demo Customer', passwordVar: 'DEMO_CUSTOMER_PASSWORD' },
 ];
@@ -72,6 +72,14 @@ async function linkProfile(pool, identityUser, account) {
   }
 }
 
+async function hasActiveSuperAdmin(pool) {
+  const res = await pool.query(
+    `SELECT 1 FROM public.user_profiles WHERE role::text IN ('super_admin', 'superadmin')
+     AND is_active IS NOT FALSE AND is_suspended IS NOT TRUE LIMIT 1`,
+  );
+  return Boolean(res.rows[0]);
+}
+
 async function seed() {
   const { pool } = getDatabase();
   const results = [];
@@ -81,6 +89,12 @@ async function seed() {
       let identityUser = await findIdentityUser(account.email);
       let status = 'exists';
       if (!identityUser) {
+        // The Super Admin may have moved this login to a real email. Don't
+        // recreate an admin login under the old demo address in that case.
+        if (ADMIN_ROLES.has(account.role) && (await hasActiveSuperAdmin(pool))) {
+          results.push({ email: account.email, status: 'skipped: an active Super Admin already exists' });
+          continue;
+        }
         if (!password) {
           results.push({ email: account.email, status: `skipped: ${account.passwordVar} is not set` });
           continue;
