@@ -110,6 +110,35 @@ async function verifyToken(token, request) {
   return null;
 }
 
+/** Checks an email and password against Netlify Identity without starting a session. */
+export async function verifyPassword(email, password, request) {
+  for (const endpoint of identityEndpoints(request)) {
+    let res;
+    try {
+      res = await fetch(`${endpoint}/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: new URLSearchParams({ grant_type: 'password', username: email, password }).toString(),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      continue;
+    }
+    const isJson = /json/i.test(res.headers.get('content-type') || '');
+    if (!isJson) continue;
+    if (res.ok) return true;
+    if (res.status === 429) throw new Error('Too many attempts. Wait a few minutes and try again.');
+    if (res.status >= 400 && res.status < 500) return false;
+  }
+  throw new Error('Could not reach Netlify Identity to check the password');
+}
+
+/** Drops cached token checks, e.g. after an account's email changes. */
+export function clearTokenCache() {
+  tokenCache.clear();
+}
+
 /**
  * Finds (or creates) the user_profiles row for an Identity user.
  * Profiles imported from Supabase are matched by email the first time that
@@ -137,7 +166,18 @@ async function resolveProfile(identityUser) {
       )
     ).rows[0];
 
-    const bootstrapRole = bootstrapRoleFor(email);
+    let bootstrapRole = bootstrapRoleFor(email);
+    // An email only grants Super Admin while no active Super Admin exists, so
+    // once the Super Admin moves to a new email, signing up with the old
+    // address does not hand out the role again.
+    if (bootstrapRole && SUPER_ADMIN_ROLES.has(bootstrapRole)) {
+      const existing = await client.query(
+        `SELECT 1 FROM public.user_profiles
+         WHERE role::text IN ('super_admin', 'superadmin') AND is_active IS NOT FALSE AND lower(email) <> $1 LIMIT 1`,
+        [email],
+      );
+      if (existing.rows[0]) bootstrapRole = null;
+    }
     if (!profile) {
       const meta = identityUser.user_metadata || {};
       const requested = String(meta.role || '').toLowerCase();

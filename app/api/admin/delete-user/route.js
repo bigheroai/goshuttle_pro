@@ -20,6 +20,16 @@ export async function POST(request) {
   if (['super_admin', 'superadmin'].includes(String(target.rows[0]?.role || '')) && !auth.isSuperAdmin) {
     return json({ success: false, error: 'Only a Super Admin can delete a Super Admin account' }, 403);
   }
+  if (['super_admin', 'superadmin'].includes(String(target.rows[0]?.role || ''))) {
+    const others = await pool.query(
+      `SELECT 1 FROM public.user_profiles WHERE id <> $1 AND role::text IN ('super_admin', 'superadmin')
+       AND is_active IS NOT FALSE AND is_suspended IS NOT TRUE LIMIT 1`,
+      [userId],
+    );
+    if (!others.rows[0]) {
+      return json({ success: false, error: 'You cannot delete the last active Super Admin. Promote another account first.' }, 409);
+    }
+  }
   const links = await pool.query('SELECT identity_id FROM public.identity_links WHERE profile_id = $1', [userId]);
   try {
     await pool.query('DELETE FROM public.user_profiles WHERE id = $1', [userId]);

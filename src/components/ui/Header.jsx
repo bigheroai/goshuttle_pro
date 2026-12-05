@@ -4,6 +4,13 @@ import Icon from '../AppIcon';
 import Button from './Button';
 import { useAuth } from '../../contexts/AuthContext';
 
+const ROLE_LABELS = {
+  super_admin: 'SUPER ADMIN',
+  superadmin: 'SUPER ADMIN',
+  admin: 'ADMIN',
+  corporate_manager: 'CORPORATE MANAGER',
+};
+
 const Header = () => {
   const navigate = useNavigate();
   const { user, userProfile, signOut, isAuthenticated, isAdmin, isCorporateManager } = useAuth();
@@ -94,7 +101,7 @@ const Header = () => {
                   <div className="absolute right-0 mt-2 w-48 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-50">
                     <div className="px-4 py-2 border-b border-gray-100">
                       <p className="text-sm font-medium text-gray-900">{userProfile?.full_name || user?.email}</p>
-                      <p className="text-xs text-gray-500">{userProfile?.role?.replace('_', ' ')?.toUpperCase() || 'Customer'}</p>
+                      <p className="text-xs text-gray-500">{ROLE_LABELS[userProfile?.role] || userProfile?.role?.replace(/_/g, ' ')?.toUpperCase() || 'CUSTOMER'}</p>
                     </div>
                     {userMenuItems?.map((item) => (
                       <Link
