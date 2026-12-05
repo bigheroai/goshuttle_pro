@@ -7,9 +7,18 @@ import ImageUpload from '../../../components/ImageUpload';
 import { supabase } from '../../../lib/supabase';
 import { useAuth } from '../../../contexts/AuthContext';
 import vehicleService from '../../../utils/vehicleService';
+import { useCan, useIsStaffView } from '../../../contexts/StaffPrivilegesContext';
 
 const FleetManagement = ({ vehicles, onUpdate }) => {
   const { user, userProfile, isAdmin } = useAuth();
+  // Admins can do everything; staff get what their role allows.
+  const can = useCan();
+  const isStaffView = useIsStaffView();
+  const allow = (action) => isAdmin || (isStaffView && can('fleet', action));
+  const canViewFleet = allow('view');
+  const canAddVehicle = allow('add');
+  const canEditVehicle = allow('edit');
+  const canDeleteVehicle = allow('deactivate');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState(null);
   const [formData, setFormData] = useState({
@@ -31,17 +40,17 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
 
   // Redirect non-admin users
   useEffect(() => {
-    if (userProfile && !isAdmin) {
+    if (userProfile && !canViewFleet) {
       setError('Access denied. Only administrators can manage the vehicle fleet.');
     }
-  }, [userProfile, isAdmin]);
+  }, [userProfile, canViewFleet]);
 
   useEffect(() => {
-    if (isAdmin) {
+    if (canViewFleet) {
       loadCompanies();
       loadVehicleAssignments();
     }
-  }, [isAdmin]);
+  }, [canViewFleet]);
 
   const loadCompanies = async () => {
     try {
@@ -103,8 +112,8 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
   };
 
   const handleEdit = (vehicle) => {
-    if (!isAdmin) {
-      setError('Access denied. Only administrators can edit vehicles.');
+    if (!canEditVehicle) {
+      setError('Access denied. Your role cannot edit vehicles.');
       return;
     }
 
@@ -129,8 +138,8 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
   };
 
   const handleVehicleImageUpload = async (vehicleId, imageData) => {
-    if (!isAdmin) {
-      setError('Access denied. Only administrators can upload vehicle images.');
+    if (!canEditVehicle) {
+      setError('Access denied. Your role cannot upload vehicle images.');
       return;
     }
 
@@ -146,8 +155,8 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
   const handleSubmit = async (e) => {
     e?.preventDefault();
     
-    if (!isAdmin) {
-      setError('Access denied. Only administrators can manage vehicles.');
+    if (editingVehicle ? !canEditVehicle : !canAddVehicle) {
+      setError('Access denied. Your role cannot make this change to vehicles.');
       return;
     }
 
@@ -219,8 +228,8 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
   };
 
   const handleDelete = async (vehicleId) => {
-    if (!isAdmin) {
-      setError('Access denied. Only administrators can delete vehicles.');
+    if (!canDeleteVehicle) {
+      setError('Access denied. Your role cannot delete vehicles.');
       return;
     }
 
@@ -282,7 +291,7 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
   };
 
   // Show access denied message for non-admin users
-  if (!isAdmin && userProfile) {
+  if (!canViewFleet && userProfile) {
     return (
       <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
         <AlertTriangle className="w-16 h-16 text-red-400 mb-4" />
@@ -306,7 +315,7 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
             View all vehicles across GoShuttle fleet
           </p>
         </div>
-        {isAdmin && (
+        {canAddVehicle && (
           <Button
             onClick={() => {
               resetForm();
@@ -351,8 +360,8 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
                   </div>
                 )}
                 
-                {/* Image Upload Overlay - Admin Only */}
-                {isAdmin && (
+                {/* Image Upload Overlay - needs fleet edit rights */}
+                {canEditVehicle && (
                   <div className="absolute inset-0 bg-black bg-opacity-50 opacity-0 hover:opacity-100 transition-opacity flex items-center justify-center">
                     <ImageUpload
                       bucketName="vehicles"
@@ -404,9 +413,10 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
                   </div>
                 </div>
 
-                {/* Admin-only action buttons */}
-                {isAdmin && (
+                {/* Action buttons, shown according to the viewer's rights */}
+                {(canEditVehicle || canDeleteVehicle) && (
                   <div className="mt-3 sm:mt-4 flex space-x-2">
+                    {canEditVehicle && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -416,6 +426,8 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
                       <Edit className="w-3 h-3 sm:w-4 sm:h-4" />
                       Edit
                     </Button>
+                    )}
+                    {canDeleteVehicle && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -425,6 +437,7 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
                       <Trash2 className="w-3 h-3 sm:w-4 sm:h-4" />
                       Delete
                     </Button>
+                    )}
                   </div>
                 )}
               </div>
@@ -438,11 +451,11 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
           <Car className="w-8 h-8 sm:w-12 sm:h-12 text-gray-400 mx-auto mb-4" />
           <h3 className="text-base sm:text-lg font-medium text-gray-900 mb-2">No vehicles in fleet</h3>
           <p className="text-sm sm:text-base text-gray-600 mb-4">
-            {isAdmin 
+            {canAddVehicle
               ? "Start by adding your first vehicle to the fleet" : "Contact administrator to add vehicles to the fleet"
             }
           </p>
-          {isAdmin && (
+          {canAddVehicle && (
             <Button
               onClick={() => {
                 resetForm();
@@ -459,7 +472,7 @@ const FleetManagement = ({ vehicles, onUpdate }) => {
       )}
 
       {/* Add/Edit Modal - Admin Only - FIXED: Enhanced dropdown handling */}
-      {showAddModal && isAdmin && (
+      {showAddModal && (editingVehicle ? canEditVehicle : canAddVehicle) && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
             <div className="p-4 sm:p-6">

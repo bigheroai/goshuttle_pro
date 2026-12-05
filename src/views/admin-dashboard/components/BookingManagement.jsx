@@ -2,8 +2,16 @@ import React, { useState, useMemo } from 'react';
 import Button from '../../../components/ui/Button';
 import Icon from '../../../components/AppIcon';
 import { supabase } from '../../../lib/supabase';
+import { useCan, useIsStaffView } from '../../../contexts/StaffPrivilegesContext';
 
 const BookingManagement = ({ bookings, onUpdate }) => {
+  const can = useCan();
+  const isStaffView = useIsStaffView();
+  const canEditBookings = can('bookings', 'edit');
+  const canCancelBookings = can('bookings', 'cancel');
+  const canSetStatus = (status) =>
+    status === 'cancelled' ? canCancelBookings : canEditBookings || can('bookings', 'assign');
+  const canExport = can('reports', 'export') || canEditBookings;
   const [selectedBooking, setSelectedBooking] = useState(null);
   const [loading, setLoading] = useState(false);
   const [resendingEmail, setResendingEmail] = useState(false);
@@ -523,6 +531,7 @@ const BookingManagement = ({ bookings, onUpdate }) => {
               <span className="text-sm text-gray-600 font-medium">
                 {selectedIds?.size} selected
               </span>
+              {!isStaffView && (
               <button
                 onClick={handleBulkDelete}
                 disabled={bulkLoading}
@@ -531,6 +540,8 @@ const BookingManagement = ({ bookings, onUpdate }) => {
                 <Icon name="Trash2" size={13} />
                 Delete Selected
               </button>
+              )}
+              {canCancelBookings && (
               <button
                 onClick={handleBulkFlag}
                 disabled={bulkLoading}
@@ -539,6 +550,7 @@ const BookingManagement = ({ bookings, onUpdate }) => {
                 <Icon name="Flag" size={13} />
                 Flag as Cancelled
               </button>
+              )}
               <button
                 onClick={() => setSelectedIds(new Set())}
                 className="flex items-center gap-1 px-2 py-1.5 text-xs text-gray-500 hover:text-gray-700 rounded-lg hover:bg-gray-100 transition-colors"
@@ -549,6 +561,7 @@ const BookingManagement = ({ bookings, onUpdate }) => {
             </>
           )}
         </div>
+        {canExport && (
         <button
           onClick={handleExport}
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-green-700 bg-green-50 border border-green-200 rounded-lg hover:bg-green-100 transition-colors"
@@ -556,6 +569,7 @@ const BookingManagement = ({ bookings, onUpdate }) => {
           <Icon name="Download" size={13} />
           {selectedIds?.size > 0 ? `Export ${selectedIds?.size} Selected` : 'Export CSV'}
         </button>
+        )}
       </div>
 
       {/* Bookings Table - Desktop */}
@@ -1011,8 +1025,11 @@ const BookingManagement = ({ bookings, onUpdate }) => {
                 {/* Status Management */}
                 <div>
                   <h4 className="text-sm sm:text-md font-medium text-gray-900 mb-2 sm:mb-3">Update Status</h4>
+                  {!['pending', 'confirmed', 'in_progress', 'completed', 'cancelled']?.some(canSetStatus) && (
+                    <p className="text-xs text-gray-500 mb-2">Your role can view this booking but not change its status.</p>
+                  )}
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-2 sm:gap-3">
-                    {['pending', 'confirmed', 'in_progress', 'completed', 'cancelled']?.map((status) => (
+                    {['pending', 'confirmed', 'in_progress', 'completed', 'cancelled']?.filter(canSetStatus)?.map((status) => (
                       <button
                         key={status}
                         onClick={() => handleStatusUpdate(selectedBooking?.id, status)}
@@ -1040,6 +1057,7 @@ const BookingManagement = ({ bookings, onUpdate }) => {
                   >
                     Close
                   </Button>
+                  {canEditBookings && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -1079,6 +1097,7 @@ const BookingManagement = ({ bookings, onUpdate }) => {
                       </>
                     )}
                   </Button>
+                  )}
                 </div>
               </div>
             </div>

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../../../lib/supabase';
 import { Search, RefreshCw, CreditCard, Smartphone, DollarSign, CheckCircle, XCircle, Clock, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import paymongoService from '../../../services/paymongoService';
+import { useCan } from '../../../contexts/StaffPrivilegesContext';
 
 const STATUS_COLORS = {
   pending: 'bg-yellow-100 text-yellow-800',
@@ -33,6 +34,8 @@ const formatCurrency = (amount) => {
 };
 
 const PaymentsManagement = () => {
+  const can = useCan();
+  const mayRefund = can('payments', 'refund');
   const [payments, setPayments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -217,6 +220,7 @@ const PaymentsManagement = () => {
   };
 
   const canRefund = (p) => {
+    if (!mayRefund) return false;
     const s = getDisplayStatus(p);
     return s !== 'cancelled' && s !== 'refunded';
   };

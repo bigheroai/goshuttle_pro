@@ -4,6 +4,7 @@ import Icon from '../../../components/AppIcon';
 import { supabase } from '../../../lib/supabase';
 import { logAdminAction, AUDIT_ACTIONS } from '../../../utils/adminAuditLogger';
 import { useAuth } from '../../../contexts/AuthContext';
+import { useCan } from '../../../contexts/StaffPrivilegesContext';
 
 const STATUS_COLORS = {
   pending: 'bg-yellow-100 text-yellow-800',
@@ -24,6 +25,8 @@ const DOCUMENT_LABELS = {
 
 const DriverManagementKYC = () => {
   const { userProfile } = useAuth();
+  const can = useCan();
+  const canApproveDrivers = can('drivers', 'approve') || can('drivers', 'edit');
   const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedApp, setSelectedApp] = useState(null);
@@ -433,6 +436,7 @@ const DriverManagementKYC = () => {
               </div>
 
               {/* Background Check Update */}
+              {canApproveDrivers && (
               <div>
                 <p className="text-sm font-medium text-gray-700 mb-2">Update Background Check</p>
                 <div className="flex gap-2">
@@ -451,6 +455,7 @@ const DriverManagementKYC = () => {
                   ))}
                 </div>
               </div>
+              )}
 
               {/* Documents */}
               <div>
@@ -538,7 +543,7 @@ const DriverManagementKYC = () => {
 
               {/* Action Buttons */}
               <div className="flex flex-wrap gap-3 pt-2 border-t border-gray-200">
-                {selectedApp?.application_status !== 'under_review' && (
+                {canApproveDrivers && selectedApp?.application_status !== 'under_review' && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -550,7 +555,7 @@ const DriverManagementKYC = () => {
                     Mark Under Review
                   </Button>
                 )}
-                {selectedApp?.application_status !== 'approved' && (
+                {canApproveDrivers && selectedApp?.application_status !== 'approved' && (
                   <Button
                     size="sm"
                     onClick={() => handleUpdateStatus(selectedApp?.id, 'approved')}
@@ -561,7 +566,7 @@ const DriverManagementKYC = () => {
                     Approve & Verify KYC
                   </Button>
                 )}
-                {selectedApp?.application_status !== 'rejected' && (
+                {canApproveDrivers && selectedApp?.application_status !== 'rejected' && (
                   <Button
                     variant="outline"
                     size="sm"

@@ -1,6 +1,6 @@
 import 'server-only';
 import { getCatalog, isJsonColumn, isArrayColumn } from './catalog';
-import { POLICIES } from './policies';
+import { POLICIES, STAFF_GRANTS, STAFF_ALWAYS_WRITABLE } from './policies';
 
 /*
  * Translates the Supabase-style query descriptions sent by the browser client
@@ -11,6 +11,8 @@ import { POLICIES } from './policies';
  *    database catalog, and are always double-quoted.
  *  - Every value is passed as a bind parameter.
  *  - Row access is limited by the rules in policies.js unless the caller is an admin.
+ *  - Staff accounts additionally get what their staff role's privileges grant
+ *    (STAFF_GRANTS in policies.js).
  */
 
 export class QueryError extends Error {
@@ -45,16 +47,73 @@ function policyFor(table) {
   return POLICIES[table] || {};
 }
 
-/** Row filter for an operation, or 'false' when it is not allowed. */
-function accessCondition(ctx, table, op, alias) {
+const normalizeGrant = (entry) => (typeof entry === 'string' ? { any: [entry] } : entry);
+
+/**
+ * The staff-role grant entries matching this caller for table/op, or null.
+ * `cond` is null when the grant covers every row.
+ */
+function staffGrant(ctx, table, op) {
+  if (ctx.isAdmin || !ctx.uid || !ctx.staffPrivileges?.size) return null;
+  const entries = (STAFF_GRANTS[table]?.[op] || [])
+    .map(normalizeGrant)
+    .filter((e) => e.any.some((p) => ctx.staffPrivileges.has(p)));
+  if (entries.length === 0) return null;
+  const cond = entries.some((e) => !e.cond) ? null : entries.map((e) => `(${e.cond})`).join(' OR ');
+  return { entries, cond };
+}
+
+const entryCovers = (e, column, value) => {
+  if (e.columns && !e.columns.includes(column)) return false;
+  const allowed = e.values?.[column];
+  return !allowed || allowed.includes(value);
+};
+
+/**
+ * Narrows a grant to the rows being written. Returns null unless every column
+ * (and value) is covered by some entry. The row condition requires, for each
+ * column, one of the entries covering that column to apply to the row, so an
+ * unrelated entry can never widen which rows a column may be changed on.
+ */
+function grantForRows(grant, rows) {
+  const perColumn = new Map();
+  for (const row of rows) {
+    for (const [column, value] of Object.entries(row)) {
+      if (STAFF_ALWAYS_WRITABLE.includes(column)) continue;
+      const covering = grant.entries.filter((e) => entryCovers(e, column, value));
+      if (covering.length === 0) return null;
+      const cond = covering.some((e) => !e.cond) ? null : covering.map((e) => `(${e.cond})`).join(' OR ');
+      if (!perColumn.has(column) || cond === null) perColumn.set(column, cond);
+    }
+  }
+  const conds = [...new Set([...perColumn.values()].filter(Boolean))];
+  // `exclusive`: a granted write uses only the grant's row conditions, never the
+  // ordinary rule as well (otherwise e.g. Assign Role could reach your own row).
+  if (perColumn.size === 0) return { ...grant, exclusive: true };
+  return { entries: grant.entries, cond: conds.length ? conds.map((c) => `(${c})`).join(' AND ') : null, exclusive: true };
+}
+
+/**
+ * Row filter for an operation, or 'false' when it is not allowed.
+ * `grant` (from staffGrant) widens the ordinary rule for staff accounts.
+ */
+function accessCondition(ctx, table, op, alias, grant = staffGrant(ctx, table, op)) {
   const policy = policyFor(table);
   // `always` rules apply to everyone, admins included (e.g. server-only secrets).
   const always = policy.always?.[op] ? `(${policy.always[op].replaceAll('{t}', alias)})` : null;
   if (ctx.isAdmin) return always;
   const rules = ctx.uid ? policy : policy.anon || {};
   const cond = rules[op];
-  if (!cond) return 'false';
-  const base = cond === 'true' ? null : `(${cond.replaceAll('{t}', alias)})`;
+  let base;
+  if (grant?.exclusive) {
+    base = grant.cond === null ? null : `(${grant.cond.replaceAll('{t}', alias)})`;
+  } else if (grant) {
+    if (grant.cond === null || cond === 'true') base = null;
+    else base = `(${[grant.cond, cond].filter(Boolean).map((c) => `(${c.replaceAll('{t}', alias)})`).join(' OR ')})`;
+  } else {
+    if (!cond) return 'false';
+    base = cond === 'true' ? null : `(${cond.replaceAll('{t}', alias)})`;
+  }
   return [base, always].filter(Boolean).join(' AND ') || null;
 }
 
@@ -474,25 +533,54 @@ async function runSelect(client, ctx, catalog, spec, { skipAccess = false, ids =
 // INSERT / UPSERT / UPDATE / DELETE
 // ---------------------------------------------------------------------------
 
-function cleanRow(ctx, catalog, table, row) {
+function validateRow(catalog, table, row) {
   if (!row || typeof row !== 'object' || Array.isArray(row)) throw new QueryError('Each row must be an object');
-  const protectedCols = protectedColumns(ctx, table);
   const out = {};
   for (const [key, value] of Object.entries(row)) {
     if (value === undefined) continue;
     columnInfo(catalog, table, key);
-    if (protectedCols.has(key)) continue;
     out[key] = value;
   }
   return out;
 }
 
-async function verifyRows(client, ctx, table, op, ids) {
+/**
+ * Decides how a write is authorised. Staff writes whose columns are all
+ * covered by their role's grants use the grant; anything else falls back to
+ * the ordinary rules, where protected columns are dropped.
+ */
+function planWrite(ctx, catalog, table, ops, rawRows) {
+  const rows = rawRows.map((r) => validateRow(catalog, table, r));
+  const grants = ops.map((op) => {
+    const grant = staffGrant(ctx, table, op);
+    return grant && grantForRows(grant, rows);
+  });
+  if (grants.every(Boolean)) {
+    return { rows, grants: Object.fromEntries(ops.map((op, i) => [op, grants[i]])) };
+  }
+  const protectedCols = protectedColumns(ctx, table);
+  const cleaned = rows.map((row) => Object.fromEntries(Object.entries(row).filter(([k]) => !protectedCols.has(k))));
+  const dropped = rows.some((row, i) => Object.keys(row).length !== Object.keys(cleaned[i]).length);
+  if (dropped && ctx.staffPrivileges && cleaned.every((r) => Object.keys(r).length === 0)) {
+    throw new QueryError(`Your staff role does not allow this change to ${table}`, 403, '42501');
+  }
+  return { rows: cleaned, grants: {}, dropped };
+}
+
+function staffDenied(ctx, table, op) {
+  return ctx.staffPrivileges
+    ? new QueryError(`Your staff role does not allow you to ${op} ${table.replaceAll('_', ' ')}`, 403, '42501')
+    : new QueryError(`You do not have permission to ${op} ${table}`, 403, '42501');
+}
+
+async function verifyRows(client, ctx, table, op, ids, grant = null) {
   if (ctx.isAdmin || ids.length === 0) return;
   const policy = policyFor(table);
   const rules = ctx.uid ? policy : policy.anon || {};
-  const check = op === 'update' ? rules.updateCheck || rules.update : rules.insert;
-  if (!check) throw new QueryError(`You do not have permission to ${op} ${table}`, 403, '42501');
+  const regular = op === 'update' ? rules.updateCheck || rules.update : rules.insert;
+  if (grant && (grant.cond === null || (!grant.exclusive && regular === 'true'))) return;
+  const check = grant?.exclusive ? grant.cond : grant ? [grant.cond, regular].filter(Boolean).map((c) => `(${c})`).join(' OR ') : regular;
+  if (!check) throw staffDenied(ctx, table, op);
   if (check === 'true') return;
   const res = await client.query(
     `SELECT count(*)::int AS n FROM public.${q(table)} t0 WHERE t0."id" = ANY($1) AND (${check.replaceAll('{t}', 't0')})`,
@@ -506,11 +594,13 @@ async function verifyRows(client, ctx, table, op, ids) {
 async function runInsert(client, ctx, catalog, spec) {
   const table = spec.table;
   const isUpsert = spec.action === 'upsert';
-  if (!ctx.isAdmin) {
+  const raw = Array.isArray(spec.values) ? spec.values : [spec.values];
+  const plan = planWrite(ctx, catalog, table, isUpsert && !spec.ignoreDuplicates ? ['insert', 'update'] : ['insert'], raw);
+  if (!ctx.isAdmin && !plan.grants.insert) {
     const rules = ctx.uid ? policyFor(table) : policyFor(table).anon || {};
-    if (!rules.insert) throw new QueryError(`You do not have permission to insert into ${table}`, 403, '42501');
+    if (!rules.insert) throw staffDenied(ctx, table, 'insert into');
   }
-  const rows = (Array.isArray(spec.values) ? spec.values : [spec.values]).map((r) => cleanRow(ctx, catalog, table, r));
+  const { rows } = plan;
   if (rows.length === 0) return { ids: [] };
   const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
   const params = new Params();
@@ -533,7 +623,7 @@ async function runInsert(client, ctx, catalog, spec) {
       sql += ` ON CONFLICT (${conflict.map(q).join(', ')}) DO NOTHING`;
     } else {
       const updates = columns.filter((c) => !conflict.includes(c));
-      const access = accessCondition(ctx, table, 'update', 't0');
+      const access = accessCondition(ctx, table, 'update', 't0', plan.grants.update || null);
       sql += updates.length
         ? ` ON CONFLICT (${conflict.map(q).join(', ')}) DO UPDATE SET ${updates.map((c) => `${q(c)} = EXCLUDED.${q(c)}`).join(', ')}${access ? ` WHERE ${access}` : ''}`
         : ` ON CONFLICT (${conflict.map(q).join(', ')}) DO NOTHING`;
@@ -542,7 +632,7 @@ async function runInsert(client, ctx, catalog, spec) {
   sql += ' RETURNING t0."id"';
   const res = await client.query(sql, params.values);
   const ids = res.rows.map((r) => r.id);
-  await verifyRows(client, ctx, table, 'insert', ids);
+  await verifyRows(client, ctx, table, 'insert', ids, plan.grants.insert || null);
   return { ids };
 }
 
@@ -555,18 +645,23 @@ function requireFilters(spec) {
 async function runUpdate(client, ctx, catalog, spec) {
   requireFilters(spec);
   const table = spec.table;
-  const values = cleanRow(ctx, catalog, table, spec.values);
+  const plan = planWrite(ctx, catalog, table, ['update'], [spec.values]);
+  const values = plan.rows[0];
+  const grant = plan.grants.update || null;
+  if (!ctx.isAdmin && !grant && ctx.uid && !policyFor(table).update && ctx.staffPrivileges) {
+    throw staffDenied(ctx, table, 'update');
+  }
   const params = new Params();
   const tableCols = catalog.tables[table].columns;
   const sets = Object.entries(values).map(([c, v]) => `${q(c)} = ${paramFor(params, tableCols[c], v)}`);
   if (sets.length === 0) return { ids: [] };
   const where = buildFilters(catalog, table, 't0', params, spec.filters);
-  const access = accessCondition(ctx, table, 'update', 't0');
+  const access = accessCondition(ctx, table, 'update', 't0', grant);
   if (access) where.push(access);
   const sql = `UPDATE public.${q(table)} AS t0 SET ${sets.join(', ')} WHERE ${where.map((w) => `(${w})`).join(' AND ')} RETURNING t0."id"`;
   const res = await client.query(sql, params.values);
   const ids = res.rows.map((r) => r.id);
-  await verifyRows(client, ctx, table, 'update', ids);
+  await verifyRows(client, ctx, table, 'update', ids, grant);
   return { ids };
 }
 
