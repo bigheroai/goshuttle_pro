@@ -16,3 +16,12 @@
 # instead of deploying the server function that renders the app.
 [[plugins]]
   package = "@netlify/plugin-nextjs"
+
+# Tell browsers to always use HTTPS for this domain (HSTS). Netlify already
+# redirects HTTP to HTTPS; this header makes browsers skip the insecure first
+# request entirely for the next year. includeSubDomains is intentionally left
+# out so other goshuttle.ph subdomains that may not serve HTTPS aren't affected.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Strict-Transport-Security = "max-age=31536000"
