@@ -7,6 +7,12 @@ const publicEnv = (name) => process.env[`NEXT_PUBLIC_${name}`] || process.env[`V
 
 const nextConfig = {
   reactStrictMode: false,
+  // Tag every JS/CSS asset URL with the Netlify deploy ID (?dpl=...). The
+  // domain is proxied through Cloudflare, which once cached a goshuttle.ph <->
+  // www.goshuttle.ph redirect loop for some /_next/static chunks, so the
+  // homepage crashed with "Something went wrong". Unique per-deploy URLs keep
+  // stale proxy cache entries from ever being served for a new deploy.
+  deploymentId: process.env.DEPLOY_ID || undefined,
   agentRules: false,
   // Postgres drivers used by Netlify Database stay as runtime dependencies.
   serverExternalPackages: ['pg', '@netlify/database'],
